@@ -24,10 +24,12 @@ bool Stacked(const Config& c) {
   return (c.kind == Kind::Area && c.area_mode != AreaMode::Unstacked) ||
          (c.kind == Kind::Bar && c.bar_mode != BarMode::Grouped);
 }
+
 bool Percent(const Config& c) {
   return (c.kind == Kind::Area && c.area_mode == AreaMode::PercentStacked) ||
          (c.kind == Kind::Bar && c.bar_mode == BarMode::PercentStacked);
 }
+
 void Include(double value, double& minimum, double& maximum) {
   minimum = std::min(minimum, value);
   maximum = std::max(maximum, value);
@@ -47,6 +49,7 @@ std::uint64_t Cell(int x, int y) {
 float Distance(Point a, Point b) {
   return static_cast<float>(std::hypot(static_cast<double>(a.x) - b.x, static_cast<double>(a.y) - b.y));
 }
+
 float SegmentDistance(Point p, Point a, Point b) {
   const double dx = static_cast<double>(b.x) - a.x;
   const double dy = static_cast<double>(b.y) - a.y;
@@ -417,10 +420,6 @@ void ValidateConfig(const Config& c) {
   Require(!(c.kind == Kind::Area && Stacked(c) && c.interpolation == ChartInterpolation::Monotone),
           "Stacked areas support linear and step interpolation, not monotone interpolation");
   Require(!(c.kind == Kind::Area && Stacked(c) && c.baseline != 0.0), "Stacked areas use a zero baseline");
-  Require(c.accessibility.max_data_nodes >= 1 && c.accessibility.max_data_nodes <= 512,
-          "Chart accessibility node limit must be between 1 and 512");
-  Require(std::isfinite(c.animation.update.duration) && c.animation.update.duration >= 0.0,
-          "Chart animation duration must be finite and nonnegative");
   const auto& size = c.size_scale;
   Require(std::isfinite(size.min_area) && std::isfinite(size.max_area) && size.min_area >= 0.0F &&
           size.max_area >= size.min_area, "Scatter marker area range must be finite, nonnegative and increasing");

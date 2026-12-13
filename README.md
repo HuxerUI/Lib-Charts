@@ -77,13 +77,50 @@ View TrafficMix() {
 
 `PieChart` renders a solid pie by default. Set `inner_radius` for a donut, and
 `rounded_caps` for rounded ends, a center percentage and a 180 ms hover transition
-that honors reduced motion. Geometry is configured for the whole chart; `SliceStyle`
-customizes paint. Place any legend or additional labels alongside the chart as ordinary Views.
+that honors reduced motion. Use `SliceStyle` to override the paint for a single slice.
+Enable `.Legend({.visible = true})` for a built-in legend and `.DataLabels({.visible = true})`
+for percentages inside slices with enough room.
 
 An empty snapshot keeps a neutral shape with the configured hole. All-zero values
 use equal placeholder slices while their displayed and accessible percentages remain
 zero. With a positive total, zero-valued entries occupy no space. Invalid keys,
 negative or nonfinite values, and invalid styles are rejected.
+
+## Offscreen rendering
+
+Use `LineChartSpec`, `AreaChartSpec`, `BarChartSpec`, `ScatterChartSpec` or `PieChartSpec`
+to share data and styling between a View and a `ChartPainter`. Line and area charts infer
+the horizontal axis from the data when `x_axis` is unset.
+
+```cpp
+BarChartSpec SalesSpec(const CategoryChartData& data) {
+  return {
+    .data = data,
+    .title = "Monthly sales",
+    .legend = {.visible = false},
+    .data_labels = {.visible = true},
+  };
+}
+
+View SalesPreview(const BarChartSpec& spec) {
+  return BarChart(spec).Title("Sales preview").With(Frame{.height = 280.0F});
+}
+
+void PaintSales(PaintContext& paint, Rect bounds, const BarChartSpec& spec, float zoom) {
+  const ChartPainter painter(spec);
+  painter.Paint(paint, bounds, {.scale = zoom});
+}
+```
+
+Pass the same result of `SalesSpec(data)` to both functions. The View overrides its own
+title. The painter captures the original specification by value and can be reused for
+different bounds, themes and scales. Configure selection, tooltips, animation and
+accessibility on the View.
+
+For offscreen drawing, pass literal text or resolve resource keys with
+`resources.GetString(key)` before constructing the painter. Views can resolve keys
+during composition. To measure text with a platform font backend, pass a borrowed
+`TextMeasurer` through `ChartPaintOptions::text_measurer`. Omitting it uses estimated metrics.
 
 ## Examples and documentation
 

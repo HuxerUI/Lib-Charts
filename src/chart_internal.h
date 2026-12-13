@@ -39,16 +39,27 @@ struct Data {
 
 struct Access {
   template <class T> static auto DataOf(const T& value) { return value.data_; }
+
   static bool Category(const ChartAxis& axis) { return axis.category_; }
+
   static bool Visible(const ChartAxis& axis) { return axis.visible_; }
+
   static bool Labels(const ChartAxis& axis) { return axis.labels_; }
+
   static bool Grid(const ChartAxis& axis) { return axis.grid_; }
+
   static bool Zero(const ChartAxis& axis) { return axis.include_zero_; }
+
   static auto Domain(const ChartAxis& axis) { return axis.domain_; }
+
   static auto Count(const ChartAxis& axis) { return axis.tick_count_; }
+
   static const auto& Ticks(const ChartAxis& axis) { return axis.ticks_; }
+
   static const auto& Formatter(const ChartAxis& axis) { return axis.formatter_; }
+
   static const auto& Title(const ChartAxis& axis) { return axis.title_; }
+
   static bool Equal(const ChartAxis& a, const ChartAxis& b) {
     return a.category_ == b.category_ && a.visible_ == b.visible_ && a.labels_ == b.labels_ &&
            a.grid_ == b.grid_ && a.include_zero_ == b.include_zero_ && a.domain_ == b.domain_ &&
@@ -56,16 +67,15 @@ struct Access {
   }
 };
 
-struct PieConfig {
-  PieChartData data;
-  StringVariant title;
-  ChartStyle appearance;
+/// Adds View semantics to the static pie specification.
+struct PieConfig : PieChartSpec {
+  /// Provides a summary for the single image exposed to assistive technology.
   ChartAccessibilityOptions accessibility;
-  PieChartStyle style;
-  std::unordered_map<std::string, PieChartStyle> slice_styles;
 };
 
 using SeriesStyle = std::variant<LineChartStyle, AreaChartStyle, BarChartStyle, ScatterChartStyle>;
+
+/// Common Cartesian drawing inputs after axis inference and chart-specific defaults.
 struct Config {
   Kind kind = Kind::Line;
   std::shared_ptr<const Data> data;
@@ -80,15 +90,33 @@ struct Config {
   ScatterSampling scatter_sampling = ScatterSampling::Exact;
   ScatterSizeScale size_scale;
   StringVariant title;
-  std::optional<ChartDatumIdentity> selection;
   ChartStyle appearance;
   SeriesStyle style = LineChartStyle{};
   std::unordered_map<std::string, SeriesStyle> series_styles;
   ChartLegendOptions legend;
+  /// Shared by fluent copies. An absent value skips label measurement and drawing.
+  std::shared_ptr<const ChartDataLabelOptions> data_labels;
+};
+
+/// Adds interaction and composition options to the Cartesian drawing inputs.
+struct ViewConfig : Config {
+  /// Application-controlled selection, independent of hover and keyboard focus.
+  std::optional<ChartDatumIdentity> selection;
+  /// Popup options and optional content factory retained by the View.
   std::shared_ptr<const ChartTooltipOptions> tooltip = std::make_shared<const ChartTooltipOptions>();
+  /// Transition policy for changes to the data model.
   ChartAnimationOptions animation;
+  /// Summary override and virtual datum budget for the plotting surface.
   ChartAccessibilityOptions accessibility;
 };
+
+Config MakeConfig(LineChartSpec&& spec);
+
+Config MakeConfig(AreaChartSpec&& spec);
+
+Config MakeConfig(BarChartSpec&& spec);
+
+Config MakeConfig(ScatterChartSpec&& spec);
 
 struct ModelSample {
   double x = 0.0;
@@ -148,29 +176,269 @@ struct Geometry {
   std::unordered_map<std::uint64_t, std::vector<std::size_t>> cells;
 };
 
+/// Balances one clip pushed for a scoped drawing operation.
+struct ClipGuard {
+  /// Borrowed drawing context that owns the clip stack.
+  PaintContext& paint;
+
+  explicit ClipGuard(PaintContext& target, Rect rect) : paint(target) { paint.PushClip(rect); }
+
+  ~ClipGuard() { paint.PopClip(); }
+
+  ClipGuard(const ClipGuard&) = delete;
+
+  ClipGuard& operator=(const ClipGuard&) = delete;
+};
+
+/// Resolved paint shared by a series and its legend swatch.
+struct MarkStyle {
+  /// Interior of bars and areas and the default scatter marker fill.
+  Brush fill = Color::Transparent();
+  /// Series line, bar border or area boundary.
+  Brush stroke = Color::Transparent();
+  /// Width, joins and caps for the series stroke.
+  StrokeStyle stroke_style{.width = 2.0F, .cap = StrokeCap::Round, .join = StrokeJoin::Round};
+  /// Point shape, area and brushes after applying series overrides.
+  ChartMarkerStyle marker;
+  /// Radius in DIPs on exposed bar ends.
+  float corner_radius = 3.0F;
+
+  bool operator==(const MarkStyle&) const = default;
+};
+
+/// Cartesian styles and text resolved for one theme and locale before layout.
+struct Presentation {
+  /// Source snapshot retained for axis options and datum lookup.
+  std::shared_ptr<const Config> config;
+  /// Chart-wide styling after theme and specification overrides.
+  ChartStyle style;
+  /// Resolved styles in data series order, including hidden series.
+  std::vector<MarkStyle> marks;
+  /// Marker settings in the same order for geometry projection.
+  std::vector<ChartMarkerStyle> markers;
+  /// Resolved chart heading. Empty text omits the heading.
+  std::string title;
+  /// Logical x-axis title, vertical for horizontal bars.
+  std::string x_title;
+  /// Logical y-axis title, horizontal for horizontal bars.
+  std::string y_title;
+  /// Message displayed when the model contains no visible data.
+  std::string empty_label;
+  /// Localized names in legend order.
+  std::vector<std::string> series_labels;
+  /// Category labels indexed by the original category position.
+  std::vector<std::string> categories;
+  /// Explicit x tick labels. Missing entries use the axis formatter.
+  std::vector<std::optional<std::string>> x_tick_labels;
+  /// Explicit y tick labels. Missing entries use the axis formatter.
+  std::vector<std::optional<std::string>> y_tick_labels;
+  /// Text shaping settings shared by measurement and painting.
+  TextShapingOptions shaping;
+  /// Theme surface color used to separate highlights from marks.
+  Color surface;
+  /// Theme preference applied to View transitions.
+  bool reduced_motion = false;
+};
+
+/// One tick projected onto a physical axis.
+struct TickLayout {
+  /// Numeric coordinate or zero-based category position.
+  double value = 0.0;
+  /// Final tick label after localization or formatting.
+  std::string text;
+  /// Measured or estimated label dimensions in DIPs.
+  TextRunMetrics metrics;
+  /// Horizontal or vertical coordinate in surface space.
+  float position = 0.0F;
+  /// Whether the label fits after collision checks. Grid lines remain independent.
+  bool show_label = true;
+};
+
+/// Cartesian layout in local DIPs after title and legend placement.
+struct CartesianSurfaceLayout {
+  /// Clip rectangle for axes, marks and labels.
+  Rect bounds;
+  /// Inner rectangle used for data projection and clipping marks.
+  Rect plot;
+  /// Ticks on the horizontal screen axis.
+  std::vector<TickLayout> x_ticks;
+  /// Ticks on the vertical screen axis in top-to-bottom order.
+  std::vector<TickLayout> y_ticks;
+  /// Projected marks, contours and hit-test index for the plot.
+  Geometry geometry;
+  /// True when text was measured for positioned glyph runs.
+  bool exact_metrics = false;
+};
+
+/// Final slice paint after chart-wide and keyed overrides.
+struct PieSliceStyle {
+  /// Sector interior or the body of a rounded arc.
+  Brush fill;
+  /// Brush for the slice outline.
+  Brush stroke;
+  /// Stroke settings. Zero width suppresses the outline.
+  StrokeStyle outline{.width = 1.0F, .join = StrokeJoin::Round};
+};
+
+/// A resolved datum with separate display and layout proportions.
+struct PieSlice {
+  /// Stable datum identity for style lookup and hover tracking.
+  std::string key;
+  /// Localized datum name used by the legend and accessibility summary.
+  std::string label;
+  /// Original value passed to custom label formatters.
+  double value = 0.0;
+  /// Fraction of the total displayed as a percentage. Zero for an all-zero dataset.
+  double share = 0.0;
+  /// Fraction of a turn allocated to the slice. All-zero data uses equal arcs.
+  double area = 0.0;
+  /// Resolved paint for the slice and its swatch.
+  PieSliceStyle style;
+};
+
+/// Pie chart colors, text and geometry options resolved for the current theme.
+struct PiePresentation {
+  /// Source specification retained for legend and data label options.
+  std::shared_ptr<const PieChartSpec> config;
+  /// Resolved slices in source order, including zero values.
+  std::vector<PieSlice> slices;
+  /// Hole radius as a fraction of the outer radius.
+  float inner_ratio = 0.0F;
+  /// Draw thick arcs with round caps instead of filled sectors.
+  bool rounded = false;
+  /// Theme preference applied to View hover transitions.
+  bool reduced_motion = false;
+  /// Fill behind the pie within the surface bounds.
+  Brush background{Color::Transparent()};
+  /// Typography and color for the chart heading.
+  TextStyle title_style;
+  /// Typography and color for slice names and shares.
+  TextStyle legend_text;
+  /// Gap between legend entries in DIPs.
+  float legend_spacing = 8.0F;
+  /// Default center text color and fallback for label contrast.
+  Color text_color;
+  /// Neutral shape color when the data snapshot is empty.
+  Color empty_color;
+  /// Resolved heading, empty when the chart has no title.
+  std::string title;
+  /// Text shaping settings for the heading, legend and labels.
+  TextShapingOptions shaping;
+  /// Gap in DIPs between the title and chart content.
+  float spacing = 0.0F;
+};
+
+/// Slice path and clockwise angles in radians, with zero on the positive x-axis.
+struct PieSliceGeometry {
+  /// Filled sector or centerline of a rounded arc. Empty for a zero sweep.
+  Path path;
+  /// Start angle after allowing space for the leading cap.
+  double start = 0.0;
+  /// End angle after allowing space for the trailing cap.
+  double end = 0.0;
+  /// Untrimmed start angle used to position the label.
+  double raw_start = 0.0;
+  /// Angular extent allocated by the slice before trimming.
+  double raw_sweep = 0.0;
+  /// True when this slice occupies the full circle without a seam.
+  bool whole = false;
+};
+
+/// Pie dimensions and paths in the local coordinate space of the plot.
+struct PieSurfaceLayout {
+  /// Surface clip rectangle after title and legend placement.
+  Rect bounds;
+  /// Common center of all slice arcs.
+  Point center;
+  /// Outer radius in DIPs after allowing for outlines and hover growth.
+  float radius = 0.0F;
+  /// Hole radius in DIPs, zero for a solid pie.
+  float inner = 0.0F;
+  /// Radius of the centerline used for rounded arcs.
+  float mid = 0.0F;
+  /// Thickness of the ring before hover expansion.
+  float width = 0.0F;
+  /// Paths in presentation order so datum indices remain stable.
+  std::vector<PieSliceGeometry> slices;
+};
+
+/// The SDK permits literal StringVariant reads outside composition. Select the const overload
+/// for shared layout code so resource keys still require an active composition context.
+inline constexpr std::string (*ChartText)(const StringVariant&) = &UseString;
+
 void Require(bool condition, const char* message);
+
 void ValidateDomain(ChartNumericDomain domain);
+
 void ValidateConfig(const Config& config);
+
+void ValidatePieConfig(const PieChartSpec& config);
+
 bool SameModel(const Config& a, const Config& b);
+
 Model BuildModel(const Config& config);
+
 // Visible series own group slots even when they have no samples in the current category.
 std::optional<Mark> ProjectMark(const Config& config, const Model& model, Rect plot, std::size_t series,
                                 const ModelSample& sample, const ChartMarkerStyle& marker,
                                 std::size_t slot, std::size_t visible_count);
+
 Geometry BuildGeometry(const Config& config, const Model& model, Rect plot,
                        const std::vector<ChartMarkerStyle>& markers,
                        std::span<const ChartDatumIdentity> pinned = {});
+
 Geometry InterpolateGeometry(const Geometry& from, const Geometry& to, float progress, ChartInterpolation interpolation);
+
 void RefreshHitIndex(Geometry& geometry);
+
 Path MarkerPath(Point center, float area, ChartMarkerShape shape);
+
 Rect MarkerBounds(Point center, float area, ChartMarkerShape shape);
+
 std::optional<std::size_t> Hit(const Geometry& geometry, Point point, float slop);
+
 ChartDatumInfo DatumInfo(const Data& data, const Mark& mark);
+
 std::string Number(double value);
+
 ChartNumericDomain AutoDomain(double min, double max, bool zero);
+
 double Fraction(double value, ChartNumericDomain domain);
+
 std::uint64_t StableHash(std::string_view value);
-View BuildChart(std::shared_ptr<const Config> config);
-[[huxerui::composable]] View BuildPieChart(std::shared_ptr<const PieConfig> config);
+
+TextRunMetrics MeasureChartTextRun(std::string_view text, const TextStyle& style,
+                                   const TextShapingOptions& shaping, TextMeasurer* measurer);
+
+std::shared_ptr<const Presentation> ResolvePresentation(
+    std::shared_ptr<const Config> config, const ThemeSpec& theme, const ChartTheme& charts,
+    const TextShapingOptions& shaping, std::string empty_label);
+
+CartesianSurfaceLayout LayoutCartesianSurface(
+    const Presentation& presentation, const Model& model, Rect bounds,
+    TextMeasurer* measurer, std::span<const ChartDatumIdentity> pinned = {});
+
+void PaintCartesianSurface(
+    PaintContext& paint, const Presentation& presentation, const Model& model,
+    const CartesianSurfaceLayout& layout, float opacity = 1.0F, TextMeasurer* measurer = nullptr);
+
+void PaintLegendSwatch(PaintContext& paint, Size size, Kind kind, const MarkStyle& style);
+
+std::shared_ptr<const PiePresentation> ResolvePiePresentation(
+    std::shared_ptr<const PieChartSpec> config, const ThemeSpec& theme, const ChartTheme& charts,
+    const TextShapingOptions& shaping);
+
+PieSurfaceLayout LayoutPieSurface(const PiePresentation& presentation, Rect bounds);
+
+void PaintPieSurface(
+    PaintContext& paint, const PiePresentation& presentation, const PieSurfaceLayout& layout,
+    std::span<const float> hover_progress = {}, std::optional<std::size_t> active_slice = std::nullopt,
+    std::optional<Color> center_label_color = std::nullopt);
+
+Color ResolvePieSliceColor(const Brush& brush, Color fallback);
+
+View BuildChart(std::shared_ptr<const ViewConfig> config);
+
+View BuildPieChart(std::shared_ptr<const PieConfig> config);
 
 } // namespace huxerui::charts_detail

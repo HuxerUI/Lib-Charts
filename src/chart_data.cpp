@@ -119,12 +119,15 @@ XYChartData::XYChartData(std::vector<XYSeries> series) {
   charts_detail::IndexSeries(*data, data->xy);
   data_ = std::move(data);
 }
+
 std::span<const XYSeries> XYChartData::Series() const noexcept { return data_->xy; }
+
 XYChartData XYChartData::WithSeriesVisible(std::string_view key, bool visible) const {
   auto result = *this;
   result.data_ = charts_detail::Visibility(data_, key, visible);
   return result;
 }
+
 CategoryChartData::CategoryChartData(std::vector<ChartCategory> categories, std::vector<CategorySeries> series) {
   auto data = std::make_shared<charts_detail::Data>();
   data->kind = charts_detail::DataKind::Category;
@@ -133,13 +136,17 @@ CategoryChartData::CategoryChartData(std::vector<ChartCategory> categories, std:
   charts_detail::IndexSeries(*data, data->category);
   data_ = std::move(data);
 }
+
 std::span<const ChartCategory> CategoryChartData::Categories() const noexcept { return *data_->categories; }
+
 std::span<const CategorySeries> CategoryChartData::Series() const noexcept { return data_->category; }
+
 CategoryChartData CategoryChartData::WithSeriesVisible(std::string_view key, bool visible) const {
   auto result = *this;
   result.data_ = charts_detail::Visibility(data_, key, visible);
   return result;
 }
+
 ScatterChartData::ScatterChartData(std::vector<ScatterSeries> series) {
   auto data = std::make_shared<charts_detail::Data>();
   data->kind = charts_detail::DataKind::Scatter;
@@ -147,7 +154,9 @@ ScatterChartData::ScatterChartData(std::vector<ScatterSeries> series) {
   charts_detail::IndexSeries(*data, data->scatter);
   data_ = std::move(data);
 }
+
 std::span<const ScatterSeries> ScatterChartData::Series() const noexcept { return data_->scatter; }
+
 ScatterChartData ScatterChartData::WithSeriesVisible(std::string_view key, bool visible) const {
   auto result = *this;
   result.data_ = charts_detail::Visibility(data_, key, visible);
@@ -168,23 +177,28 @@ PieChartData::PieChartData(std::vector<PieDatum> data) {
 std::span<const PieDatum> PieChartData::Data() const noexcept { return *data_; }
 
 ChartAxis ChartAxis::Linear() { return {}; }
+
 ChartAxis ChartAxis::Category() { ChartAxis axis; axis.category_ = true; return axis; }
+
 ChartAxis ChartAxis::Domain(ChartNumericDomain value) && {
   charts_detail::Require(!category_, "Category axes do not accept a numeric domain");
   charts_detail::ValidateDomain(value);
   domain_ = value;
   return std::move(*this);
 }
+
 ChartAxis ChartAxis::IncludeZero(bool value) && {
   charts_detail::Require(!category_, "IncludeZero is only available for linear axes");
   include_zero_ = value;
   return std::move(*this);
 }
+
 ChartAxis ChartAxis::TickCount(std::size_t value) && {
   charts_detail::Require(value >= 2 && value <= 1000, "Chart tick count must be between 2 and 1000");
   tick_count_ = value;
   return std::move(*this);
 }
+
 ChartAxis ChartAxis::Ticks(std::vector<ChartTick> value) && {
   charts_detail::Require(!category_ && value.size() <= 1000, "Explicit ticks require a linear axis and at most 1000 ticks");
   double previous = -std::numeric_limits<double>::infinity();
@@ -195,14 +209,19 @@ ChartAxis ChartAxis::Ticks(std::vector<ChartTick> value) && {
   ticks_ = std::move(value);
   return std::move(*this);
 }
+
 ChartAxis ChartAxis::Formatter(ChartTickFormatter value) && {
   charts_detail::Require(!category_, "Category labels come from ChartCategory");
   formatter_ = value ? std::make_shared<const ChartTickFormatter>(std::move(value)) : nullptr;
   return std::move(*this);
 }
+
 ChartAxis ChartAxis::Title(StringVariant value) && { title_ = std::move(value); return std::move(*this); }
+
 ChartAxis ChartAxis::Visible(bool value) && { visible_ = value; return std::move(*this); }
+
 ChartAxis ChartAxis::Labels(bool value) && { labels_ = value; return std::move(*this); }
+
 ChartAxis ChartAxis::Grid(bool value) && { grid_ = value; return std::move(*this); }
 
 } // namespace huxerui

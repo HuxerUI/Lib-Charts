@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file
-/// @brief Public data, styling, events and View declarations for HuxerUI charts.
+/// @brief Chart data, specifications, interactive Views and offscreen painting.
 ///
 /// Link the HuxerUI::Charts target through huxerui_use_library(). No root installation hook is required.
 /// Chart data is immutable and shared; selection and series visibility remain application-controlled.
@@ -14,6 +14,7 @@
 
 #include <huxerui/animation.h>
 #include <huxerui/paint.h>
+#include <huxerui/theme.h>
 #include <huxerui/view.h>
 
 #include <functional>
@@ -21,6 +22,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <unordered_map>
 #include <variant>
 #include <vector>
 
@@ -160,7 +162,7 @@ struct ScatterDatum {
 namespace charts_detail {
 /// @cond HUXERUI_CHARTS_INTERNAL
 struct Data;
-struct Config;
+struct ViewConfig;
 struct Access;
 struct PieConfig;
 /// @endcond
@@ -175,26 +177,32 @@ public:
   Series(std::string key, StringVariant label, std::vector<Datum> samples, bool visible = true)
       : key_(std::move(key)), label_(std::move(label)),
         samples_(std::make_shared<const std::vector<Datum>>(std::move(samples))), visible_(visible) {}
+
   /// Returns the series identifier used by selection, visibility requests and keyed styles.
   /// @return A borrowed key reference, valid while this series object is unchanged and alive.
-  [[nodiscard]] const std::string& Key() const noexcept { return key_; }
+  const std::string& Key() const noexcept { return key_; }
+
   /// Returns the declarative display label without resolving localized resources.
   /// @return A borrowed label reference, valid while this series object is unchanged and alive.
-  [[nodiscard]] const StringVariant& Label() const noexcept { return label_; }
+  const StringVariant& Label() const noexcept { return label_; }
+
   /// Borrows immutable samples in their original input order.
   /// @return A span valid while at least one series or snapshot retains this sample allocation.
-  [[nodiscard]] std::span<const Datum> Samples() const noexcept { return *samples_; }
+  std::span<const Datum> Samples() const noexcept { return *samples_; }
+
   /// Reports whether the series participates in plotting, domains and stacking.
   /// @return The stored visibility value; false does not remove the series from the legend or snapshot.
-  [[nodiscard]] bool Visible() const noexcept { return visible_; }
+  bool Visible() const noexcept { return visible_; }
+
   /// Returns a series value with updated visibility without modifying this series or copying samples.
   /// @param visible Whether the returned series participates in the chart's visible data.
   /// @return A series sharing the same immutable samples, key and label with the requested visibility.
-  [[nodiscard]] Series WithVisible(bool visible) const {
+  Series WithVisible(bool visible) const {
     auto result = *this;
     result.visible_ = visible;
     return result;
   }
+
   bool operator==(const Series&) const = default;
 private:
   std::string key_;
@@ -231,15 +239,18 @@ using ScatterSeries = charts_detail::Series<ScatterDatum>;
 class XYChartData {
 public:
   explicit XYChartData(std::vector<XYSeries> series = {});
+
   /// Borrows the series in their declaration and stacking order, including hidden series.
   /// @return An immutable span valid while this snapshot's shared storage remains alive.
-  [[nodiscard]] std::span<const XYSeries> Series() const noexcept;
+  std::span<const XYSeries> Series() const noexcept;
+
   /// Changes one series' visibility in a new snapshot, sharing all sample storage and indices.
   /// @param key An existing stable series key, not a display label or vector index.
   /// @param visible Whether the series contributes to plotting, domains and stacking.
   /// @return The unchanged snapshot when visibility already matches, otherwise an updated snapshot value.
   /// @throws std::invalid_argument if key does not identify a series in this snapshot.
-  [[nodiscard]] XYChartData WithSeriesVisible(std::string_view key, bool visible) const;
+  XYChartData WithSeriesVisible(std::string_view key, bool visible) const;
+
   bool operator==(const XYChartData&) const = default;
 private:
   std::shared_ptr<const charts_detail::Data> data_;
@@ -259,18 +270,22 @@ private:
 class CategoryChartData {
 public:
   explicit CategoryChartData(std::vector<ChartCategory> categories = {}, std::vector<CategorySeries> series = {});
+
   /// Borrows the authoritative category table, including categories with no present data.
   /// @return An immutable span in plotting order, valid while its shared category allocation remains alive.
-  [[nodiscard]] std::span<const ChartCategory> Categories() const noexcept;
+  std::span<const ChartCategory> Categories() const noexcept;
+
   /// Borrows series in declaration order without reordering their original sample arrays.
   /// @return An immutable span, including hidden series, valid while the snapshot's shared storage remains alive.
-  [[nodiscard]] std::span<const CategorySeries> Series() const noexcept;
+  std::span<const CategorySeries> Series() const noexcept;
+
   /// Changes one series' visibility without copying samples, rebuilding indices or changing category order.
   /// @param key An existing stable series key.
   /// @param visible Whether the series contributes to plotting, domains and stacking.
   /// @return The unchanged snapshot when visibility already matches, otherwise an updated snapshot value.
   /// @throws std::invalid_argument if key does not identify a series in this snapshot.
-  [[nodiscard]] CategoryChartData WithSeriesVisible(std::string_view key, bool visible) const;
+  CategoryChartData WithSeriesVisible(std::string_view key, bool visible) const;
+
   bool operator==(const CategoryChartData&) const = default;
 private:
   std::shared_ptr<const charts_detail::Data> data_;
@@ -290,15 +305,18 @@ private:
 class ScatterChartData {
 public:
   explicit ScatterChartData(std::vector<ScatterSeries> series = {});
+
   /// Borrows series and their unordered samples without discarding hidden series.
   /// @return An immutable span in declaration order, valid while the snapshot's shared storage remains alive.
-  [[nodiscard]] std::span<const ScatterSeries> Series() const noexcept;
+  std::span<const ScatterSeries> Series() const noexcept;
+
   /// Changes one series' visibility while sharing its immutable samples and lookup index.
   /// @param key An existing stable series key.
   /// @param visible Whether the series contributes to plotting and automatic coordinate/magnitude domains.
   /// @return The unchanged snapshot when visibility already matches, otherwise an updated snapshot value.
   /// @throws std::invalid_argument if key does not identify a series in this snapshot.
-  [[nodiscard]] ScatterChartData WithSeriesVisible(std::string_view key, bool visible) const;
+  ScatterChartData WithSeriesVisible(std::string_view key, bool visible) const;
+
   bool operator==(const ScatterChartData&) const = default;
 private:
   std::shared_ptr<const charts_detail::Data> data_;
@@ -327,9 +345,11 @@ struct PieDatum {
 class PieChartData {
 public:
   explicit PieChartData(std::vector<PieDatum> data = {});
+
   /// Borrows data in the declared slice order.
   /// @return An immutable span valid while this snapshot's shared storage remains alive.
-  [[nodiscard]] std::span<const PieDatum> Data() const noexcept;
+  std::span<const PieDatum> Data() const noexcept;
+
   bool operator==(const PieChartData&) const = default;
 private:
   std::shared_ptr<const std::vector<PieDatum>> data_;
@@ -377,46 +397,56 @@ public:
   /// Creates the default linear axis configuration.
   /// @return A linear axis with automatic range and no forced zero inclusion.
   static ChartAxis Linear();
+
   /// Creates an axis whose categories and labels come from CategoryChartData.
   /// @return A categorical axis with visible line, labels and grid.
   static ChartAxis Category();
+
   /// Replaces automatic range calculation with an explicit numeric interval.
   /// @param value Finite, strictly increasing endpoints in data units.
   /// @return The updated axis value for further fluent configuration.
   /// @throws std::invalid_argument if this is a category axis or value has invalid endpoints.
   ChartAxis Domain(ChartNumericDomain value) &&;
+
   /// Requests zero inclusion when deriving an automatic linear range; explicit domains take precedence.
   /// @param value True to include zero, false to remove this additional range request.
   /// @return The updated axis. A bar/area baseline can still contribute zero independently of this flag.
   /// @throws std::invalid_argument if this is a category axis.
   ChartAxis IncludeZero(bool value = true) &&;
+
   /// Sets a suggested upper budget for automatic ticks or category labels.
   /// @param value A count in [2, 1000]. Layout can display fewer labels to avoid collisions.
   /// @return The updated axis. A nonempty explicit tick list takes precedence over this suggestion.
   /// @throws std::invalid_argument if value is outside [2, 1000].
   ChartAxis TickCount(std::size_t value) &&;
+
   /// Supplies explicit ticks for a linear axis without changing its domain.
   /// @param value At most 1000 ticks with finite, strictly increasing positions; empty restores automatic ticks.
   /// @return The updated axis. Out-of-domain ticks are omitted, and overlapping labels may be hidden.
   /// @throws std::invalid_argument if this is a category axis or the tick list is invalid.
   ChartAxis Ticks(std::vector<ChartTick> value) &&;
+
   /// Sets the callback used for numeric labels not overridden by an explicit tick label.
   /// @param value A ChartTickFormatter, or an empty function to restore default numeric formatting.
   /// @return The updated axis. Tooltip and semantic values also use this formatter for the corresponding axis.
   /// @throws std::invalid_argument if this is a category axis.
   ChartAxis Formatter(ChartTickFormatter value) &&;
+
   /// Sets the axis title, resolved through the current SDK resource environment.
   /// @param value Literal text or a generated localized resource; empty text hides the title.
   /// @return The updated axis value.
   ChartAxis Title(StringVariant value) &&;
+
   /// Controls the entire axis decoration without removing its scale or changing the data domain.
   /// @param value Whether the axis line, ticks, labels, title and grid may be drawn.
   /// @return The updated axis value.
   ChartAxis Visible(bool value = true) &&;
+
   /// Controls tick/category labels while retaining the axis line, title and configured grid.
   /// @param value Whether labels may be drawn; layout can still hide overlapping labels.
   /// @return The updated axis value.
   ChartAxis Labels(bool value = true) &&;
+
   /// Controls grid lines at the axis's generated or explicit tick positions.
   /// @param value Whether the grid is drawn when the axis itself is visible.
   /// @return The updated axis value.
@@ -625,6 +655,7 @@ struct ChartTheme {
   /// Supplies the fallback value required by the SDK typed Environment contract.
   /// @return An empty override set that leaves chart defaults derived from the surrounding SDK theme.
   static ChartTheme Default() { return {}; }
+
   bool operator==(const ChartTheme&) const = default;
 };
 
@@ -797,6 +828,169 @@ struct ChartAccessibilityOptions {
   bool operator==(const ChartAccessibilityOptions&) const = default;
 };
 
+/// Controls value labels on Cartesian marks and pie slices. Both Views and ChartPainter use these options.
+struct ChartDataLabelOptions {
+  /// Enables labels where the available space permits. Hidden by default.
+  bool visible = false;
+  /// Formats the original numeric value, including for percentage stacks and pie slices.
+  /// Returning an empty string hides that label. Without a formatter, percentage stacks and pies
+  /// show percentages. Other charts use the value axis formatter or the default number format.
+  ChartTickFormatter formatter;
+  /// Overrides the entire label style. By default Cartesian labels inherit the axis text style,
+  /// and pie labels use a size and contrast color derived from the slice.
+  std::optional<TextStyle> text;
+};
+
+/// Describes a line chart for LineChart or ChartPainter. Keyed styles override the chart-wide style.
+/// An unset x_axis follows the data type, including when the snapshot is replaced.
+struct LineChartSpec {
+  /// Numeric samples or categories in display order. Defaults to an empty numeric snapshot.
+  std::variant<XYChartData, CategoryChartData> data;
+  /// Title above the chart. Empty text reserves no title space.
+  StringVariant title;
+  /// Horizontal scale. Unset selects a linear axis for XYChartData or a category axis for CategoryChartData.
+  std::optional<ChartAxis> x_axis;
+  /// Linear value axis. Its automatic domain follows the visible samples.
+  ChartAxis y_axis = ChartAxis::Linear();
+  /// How adjacent samples are connected. Missing values break the contour.
+  ChartInterpolation interpolation = ChartInterpolation::Linear;
+  /// Display reduction for numeric samples. Category data keeps its declared positions.
+  ChartSampling sampling = ChartSampling::Auto;
+  /// Chart-wide overrides applied over ChartTheme::common. Interaction styling affects only the View.
+  ChartStyle appearance;
+  /// Stroke and marker overrides applied to all series over ChartTheme::line.
+  LineChartStyle style;
+  /// Overrides by stable series key, applied after style. Every key must exist in data.
+  std::unordered_map<std::string, LineChartStyle> series_styles;
+  /// Series legend visibility and placement. Only the View handles interactive legend entries.
+  ChartLegendOptions legend;
+  /// Optional labels for the plotted ordinates, hidden by default.
+  ChartDataLabelOptions data_labels;
+};
+
+/// Describes an area chart for AreaChart or ChartPainter. An unset x_axis follows the data type.
+/// Stacked areas require a zero baseline and linear or step interpolation.
+struct AreaChartSpec {
+  /// Numeric samples or categories in display order. Defaults to an empty numeric snapshot.
+  std::variant<XYChartData, CategoryChartData> data;
+  /// Title above the chart. Empty text reserves no title space.
+  StringVariant title;
+  /// Horizontal scale. Unset selects a linear axis for XYChartData or a category axis for CategoryChartData.
+  std::optional<ChartAxis> x_axis;
+  /// Linear value axis. Automatic bounds include zero by default.
+  ChartAxis y_axis = ChartAxis::Linear().IncludeZero();
+  /// Stacked numeric series require a shared x grid. Percentage stacks require nonnegative values.
+  AreaMode mode = AreaMode::Unstacked;
+  /// Finite lower boundary for unstacked areas. Stacked areas require zero.
+  double baseline = 0.0;
+  /// Boundary interpolation. Stacks support linear and step interpolation.
+  ChartInterpolation interpolation = ChartInterpolation::Linear;
+  /// Display reduction for numeric samples. Category data keeps its declared positions.
+  ChartSampling sampling = ChartSampling::Auto;
+  /// Chart-wide overrides applied over ChartTheme::common. Interaction styling affects only the View.
+  ChartStyle appearance;
+  /// Fill, boundary and marker overrides applied to all series over ChartTheme::area.
+  AreaChartStyle style;
+  /// Overrides by stable series key, applied after style. Every key must exist in data.
+  std::unordered_map<std::string, AreaChartStyle> series_styles;
+  /// Series legend visibility and placement. Only the View handles interactive legend entries.
+  ChartLegendOptions legend;
+  /// Optional labels at the upper edge of each area, hidden by default.
+  ChartDataLabelOptions data_labels;
+};
+
+/// Describes a bar chart for BarChart or ChartPainter. Axis roles stay the same in either orientation.
+struct BarChartSpec {
+  /// Ordered categories and the series that contribute bars or stack segments.
+  CategoryChartData data{};
+  /// Title above the chart. Empty text reserves no title space.
+  StringVariant title;
+  /// Category scale using the order and labels in data.
+  ChartAxis category_axis = ChartAxis::Category();
+  /// Linear scale for bar lengths. Automatic bounds include zero by default.
+  ChartAxis value_axis = ChartAxis::Linear().IncludeZero();
+  /// Grouping or stacking policy. Percentage stacks require nonnegative values.
+  BarMode mode = BarMode::Grouped;
+  /// Direction of bar growth. Horizontal bars place the category axis on the left.
+  ChartOrientation orientation = ChartOrientation::Vertical;
+  /// Chart-wide overrides applied over ChartTheme::common. Interaction styling affects only the View.
+  ChartStyle appearance;
+  /// Fill, outline and corner overrides applied to all series over ChartTheme::bar.
+  BarChartStyle style;
+  /// Overrides by stable series key, applied after style. Every key must exist in data.
+  std::unordered_map<std::string, BarChartStyle> series_styles;
+  /// Series legend visibility and placement. Only the View handles interactive legend entries.
+  ChartLegendOptions legend;
+  /// Optional labels for individual bars or stack segments, hidden by default.
+  ChartDataLabelOptions data_labels;
+};
+
+/// Describes a scatter or bubble chart for ScatterChart or ChartPainter.
+struct ScatterChartSpec {
+  /// Unordered numeric points with optional magnitudes for bubble sizing.
+  ScatterChartData data{};
+  /// Title above the chart. Empty text reserves no title space.
+  StringVariant title;
+  /// Linear scale for horizontal coordinates.
+  ChartAxis x_axis = ChartAxis::Linear();
+  /// Linear scale for vertical coordinates.
+  ChartAxis y_axis = ChartAxis::Linear();
+  /// Maps magnitudes to marker areas in square DIPs. Points without a magnitude use the marker style.
+  ScatterSizeScale size_scale;
+  /// Draws every visible point by default. Representative sampling reduces dense groups on screen.
+  ScatterSampling sampling = ScatterSampling::Exact;
+  /// Chart-wide overrides applied over ChartTheme::common. Interaction styling affects only the View.
+  ChartStyle appearance;
+  /// Marker overrides applied to all series over ChartTheme::scatter.
+  ScatterChartStyle style;
+  /// Overrides by stable series key, applied after style. Every key must exist in data.
+  std::unordered_map<std::string, ScatterChartStyle> series_styles;
+  /// Series legend visibility and placement. Only the View handles interactive legend entries.
+  ChartLegendOptions legend;
+  /// Optional labels for the y values of displayed points, hidden by default.
+  ChartDataLabelOptions data_labels;
+};
+
+/// Describes a pie or donut for PieChart or ChartPainter. Only the chart-wide style controls geometry.
+/// Slice overrides are keyed by PieDatum::key. The optional legend is informational.
+struct PieChartSpec {
+  /// Nonnegative values in slice order. An all-zero snapshot uses equal slices with zero shares.
+  PieChartData data{};
+  /// Title above the chart. Empty text reserves no title space.
+  StringVariant title;
+  /// Title, legend and plot background overrides applied over ChartTheme::common.
+  ChartStyle appearance;
+  /// Chart-wide geometry, fill and outline overrides applied over ChartTheme::pie.
+  PieChartStyle style;
+  /// Fill and outline overrides by existing datum key. Per-slice geometry overrides are invalid.
+  std::unordered_map<std::string, PieChartStyle> slice_styles;
+  /// Informational slice legend, hidden by default. The interactive flag has no effect.
+  ChartLegendOptions legend{.visible = false, .interactive = false, .placement = ChartLegendPlacement::End};
+  /// Optional labels inside slices with enough room. The default format shows rounded percentages.
+  ChartDataLabelOptions data_labels;
+};
+
+/// Supplies the drawing environment for one ChartPainter::Paint() call.
+/// The painter borrows the optional text measurer only for the duration of the call.
+struct ChartPaintOptions {
+  /// Optional base SDK theme; unset uses the default light ThemeSpec.
+  std::optional<ThemeSpec> theme;
+  /// Optional chart-wide visual overrides and palette, matching Environment<ChartTheme>.
+  ChartTheme chart_theme;
+  /// Logical layout scale factor; must be finite and positive (defaults to 1.0).
+  /// Values other than 1.0 lay out the chart in (bounds.width / scale, bounds.height / scale)
+  /// and scale into bounds via PaintContext::PushTransform(), preserving proportions across
+  /// thumbnails, zoomed document canvases, and print DPIs.
+  float scale = 1.0F;
+  /// Borrowed measurer for title, legend and Cartesian text layout. A null pointer selects
+  /// deterministic estimates. Pie slice labels always use estimated metrics.
+  TextMeasurer* text_measurer = nullptr;
+  /// Text shaping hints (locale and base direction).
+  TextShapingOptions shaping;
+  /// Text for an empty Cartesian plot. An empty string selects "No data". Pies use a neutral shape.
+  std::string empty_text;
+};
+
 namespace charts_detail {
 /// Supplies the common fluent API inherited by Cartesian chart components.
 ///
@@ -809,49 +1003,63 @@ public:
   /// @param value Literal text or a generated localized resource; empty hides the title and its layout space.
   /// @return The concrete chart declaration with the new title.
   Derived Title(StringVariant value) &&;
+
   /// Supplies the authoritative selected datum identity without changing data or emitting an event.
   /// @param value Stable identity to highlight, or std::nullopt for no controlled selection.
   /// @return The updated chart declaration. Missing, hidden or out-of-domain identities are not highlighted.
   /// @note SelectionRequested only proposes a change. The application must supply a new value to accept it.
   /// The transient keyboard cursor and hover remain separate from this controlled value.
   Derived Selection(std::optional<ChartDatumIdentity> value) &&;
+
   /// Overrides shared decoration for this chart without changing its data-mark styles.
   /// @param value Chart-wide overrides; unset fields inherit from ChartTheme and SDK ThemeSpec.
   /// @return The updated chart declaration with the supplied appearance override set.
   /// @throws std::invalid_argument during composition if a resolved style dimension is invalid.
   /// @see ChartStyle
   Derived Appearance(ChartStyle value) &&;
+
   /// Configures the ordinary View-based series legend.
   /// @param value Visibility, interaction and placement policy; replaces the previous legend options.
   /// @return The updated chart declaration.
   /// @see ChartLegendOptions, ChartEvents::SeriesVisibilityRequested
   Derived Legend(ChartLegendOptions value) &&;
+
   /// Configures anchored informational content for hover and cursor interaction.
   /// @param value Enablement and optional custom factory; an empty factory uses the standard tooltip.
   /// @return The updated chart declaration, retaining the options for the chart's composition lifetime.
   /// @see ChartTooltipOptions, ChartTooltipContext
   Derived Tooltip(ChartTooltipOptions value) &&;
+
   /// Configures optional keyed data-update animation driven by retained frame callbacks.
   /// @param value Enablement and SDK TweenSpec; reduced-motion policy remains authoritative.
   /// @return The updated chart declaration.
   /// @throws std::invalid_argument during composition if the duration is negative or nonfinite.
   /// @see ChartAnimationOptions
   Derived Animation(ChartAnimationOptions value) &&;
+
   /// Configures the chart surface's summary and bounded virtual datum semantics.
   /// @param value Summary text and virtual-child budget, independent of ordinary title/legend semantics.
   /// @return The updated chart declaration.
   /// @throws std::invalid_argument during composition if max_data_nodes is outside [1, 512].
   /// @see ChartAccessibilityOptions
   Derived Accessibility(ChartAccessibilityOptions value) &&;
+
+  /// Configures optional value labels drawn near plotted bars, points, or bubbles.
+  /// @param value Visibility, optional value formatter, and optional text style.
+  /// @return The updated chart declaration.
+  /// @see ChartDataLabelOptions
+  Derived DataLabels(ChartDataLabelOptions value) &&;
 protected:
-  explicit ChartComponent(std::shared_ptr<const Config> config);
+  explicit ChartComponent(std::shared_ptr<const ViewConfig> config);
+
   /// Applies a library-internal edit to a copied configuration and rebuilds the deferred declaration.
-  /// @tparam Function A callable accepting the library's mutable Config reference.
+  /// @tparam Function A callable accepting the library's mutable ViewConfig reference.
   /// @param function Synchronous edit applied only to this declaration's new configuration value.
   /// @return The updated concrete chart declaration, consuming the current fluent value.
   template <class Function> Derived Change(Function&& function);
 private:
-  std::shared_ptr<const Config> config_;
+  /// Immutable configuration captured by this deferred View declaration.
+  std::shared_ptr<const ViewConfig> config_;
 };
 } // namespace charts_detail
 
@@ -873,29 +1081,40 @@ private:
 class LineChart final : public charts_detail::ChartComponent<LineChart> {
 public:
   explicit LineChart(XYChartData data);
+
   explicit LineChart(CategoryChartData data);
+
+  /// Creates a line chart View from a snapshot of the supplied specification.
+  /// @param spec Initial data and styling. Subsequent fluent calls override only this declaration.
+  explicit LineChart(LineChartSpec spec);
+
   /// Configures the horizontal axis without replacing the source snapshot.
   /// @param value A linear axis for XYChartData or a category axis for CategoryChartData.
   /// @return The updated line-chart declaration.
   /// @throws std::invalid_argument during composition if the scale does not match the snapshot type.
   LineChart XAxis(ChartAxis value) &&;
+
   /// Configures the numeric value axis.
   /// @param value A linear axis, including optional range, ticks, formatter and title.
   /// @return The updated line-chart declaration.
   /// @throws std::invalid_argument during composition if value is categorical.
   LineChart YAxis(ChartAxis value) &&;
+
   /// Selects how consecutive nonmissing points are connected.
   /// @param value Linear, monotone, step-before or step-after interpolation; defaults to Linear.
   /// @return The updated line-chart declaration.
   LineChart Interpolation(ChartInterpolation value) &&;
+
   /// Selects presentation sampling without aggregating or changing original values.
   /// @param value None or Auto; applies to numeric data, while category samples remain unaggregated.
   /// @return The updated line-chart declaration. Selected and cursor data retain their original identity.
   LineChart Sampling(ChartSampling value) &&;
+
   /// Overrides the default stroke and marker appearance for all series in this chart.
   /// @param value Override fields layered over ChartTheme::line; unset fields inherit.
   /// @return The updated line-chart declaration; keyed SeriesStyle() overrides still take precedence.
   LineChart Style(LineChartStyle value) &&;
+
   /// Overrides the appearance of one series, without copying that series' samples.
   /// @param key Stable key of a series present in the snapshot, including a currently hidden series.
   /// @param value Override fields layered over this chart's default line style; replaces a prior override for key.
@@ -923,41 +1142,54 @@ public:
 class AreaChart final : public charts_detail::ChartComponent<AreaChart> {
 public:
   explicit AreaChart(XYChartData data);
+
   explicit AreaChart(CategoryChartData data);
+
+  /// Creates an area chart View from a snapshot of the supplied specification.
+  /// @param spec Initial data and styling. Subsequent fluent calls override only this declaration.
+  explicit AreaChart(AreaChartSpec spec);
+
   /// Configures the horizontal coordinate or category axis.
   /// @param value A linear axis for XYChartData or a category axis for CategoryChartData.
   /// @return The updated area-chart declaration.
   /// @throws std::invalid_argument during composition if the scale does not match the snapshot type.
   AreaChart XAxis(ChartAxis value) &&;
+
   /// Configures the numeric value axis used by the displayed area boundaries.
   /// @param value A linear axis. Without an explicit domain, percent stacks use [0, 1].
   /// @return The updated area-chart declaration.
   /// @throws std::invalid_argument during composition if value is categorical.
   AreaChart YAxis(ChartAxis value) &&;
+
   /// Selects independent baseline fills, signed stacking or percentage stacking.
   /// @param value Area mode; defaults to Unstacked. PercentStacked requires nonnegative visible values.
   /// @return The updated area-chart declaration. Original event values are never replaced by stack totals.
   /// @throws std::invalid_argument during composition for incompatible grids, baseline/interpolation settings,
   /// negative percentage values or nonfinite stack accumulation.
   AreaChart Mode(AreaMode value) &&;
+
   /// Sets the reference value to which each unstacked area is filled.
   /// @param value Finite baseline in data units; defaults to zero. Stacked modes require zero.
   /// @return The updated area-chart declaration.
   /// @throws std::invalid_argument during composition if value is nonfinite or nonzero in a stacked mode.
   AreaChart Baseline(double value) &&;
+
   /// Selects interpolation for the area's upper boundary and step-compatible stack boundaries.
   /// @param value Linear, monotone or a step mode. Monotone is supported only for Unstacked areas.
   /// @return The updated area-chart declaration.
   /// @throws std::invalid_argument during composition if Monotone is combined with a stacked mode.
   AreaChart Interpolation(ChartInterpolation value) &&;
+
   /// Selects numeric area sampling while retaining shared x positions across stacks.
   /// @param value None or Auto; category data is not automatically decimated.
   /// @return The updated area-chart declaration. Sampling affects presentation, not original values or keys.
   AreaChart Sampling(ChartSampling value) &&;
+
   /// Overrides default fill, boundary stroke and marker appearance for every series.
   /// @param value Override fields layered over ChartTheme::area; unset fields inherit.
   /// @return The updated area-chart declaration; keyed SeriesStyle() overrides take precedence.
   AreaChart Style(AreaChartStyle value) &&;
+
   /// Overrides one series' fill, boundary stroke and markers.
   /// @param key Stable key of a series present in the snapshot, including a currently hidden series.
   /// @param value Override fields layered over the default area style; replaces a prior override for key.
@@ -989,29 +1221,39 @@ public:
 class BarChart final : public charts_detail::ChartComponent<BarChart> {
 public:
   explicit BarChart(CategoryChartData data);
+
+  /// Creates a bar chart View from a snapshot of the supplied specification.
+  /// @param spec Initial data and styling. Subsequent fluent calls override only this declaration.
+  explicit BarChart(BarChartSpec spec);
+
   /// Configures the axis that locates categories, regardless of screen orientation.
   /// @param value A category axis using the snapshot's category table and labels.
   /// @return The updated bar-chart declaration.
   /// @throws std::invalid_argument during composition if value is linear.
   BarChart CategoryAxis(ChartAxis value) &&;
+
   /// Configures the numeric axis along which columns/bars extend.
   /// @param value A linear axis. An explicit domain limits display without relocating the original zero baseline.
   /// @return The updated bar-chart declaration.
   /// @throws std::invalid_argument during composition if value is categorical.
   BarChart ValueAxis(ChartAxis value) &&;
+
   /// Selects side-by-side grouping, signed stacking or percentage stacking.
   /// @param value Bar mode; defaults to Grouped. PercentStacked requires nonnegative visible values.
   /// @return The updated bar-chart declaration; percentage event payloads retain original business values.
   /// @throws std::invalid_argument during composition for negative percentage values or stack overflow.
   BarChart Mode(BarMode value) &&;
+
   /// Changes the screen direction of the value axis without changing category order or data identity.
   /// @param value Vertical columns or Horizontal bars; defaults to Vertical.
   /// @return The updated bar-chart declaration.
   BarChart Orientation(ChartOrientation value) &&;
+
   /// Overrides default segment fill, outline and exposed-end rounding for all series.
   /// @param value Override fields layered over ChartTheme::bar; unset fields inherit.
   /// @return The updated bar-chart declaration; keyed SeriesStyle() overrides take precedence.
   BarChart Style(BarChartStyle value) &&;
+
   /// Overrides segment appearance for a single series without changing its data.
   /// @param key Stable key of a series present in the snapshot, including a currently hidden series.
   /// @param value Override fields layered over the default bar style; replaces a prior override for key.
@@ -1039,29 +1281,39 @@ public:
 class ScatterChart final : public charts_detail::ChartComponent<ScatterChart> {
 public:
   explicit ScatterChart(ScatterChartData data);
+
+  /// Creates a scatter or bubble chart View from a snapshot of the supplied specification.
+  /// @param spec Initial data and styling. Subsequent fluent calls override only this declaration.
+  explicit ScatterChart(ScatterChartSpec spec);
+
   /// Configures the numeric horizontal axis.
   /// @param value A linear axis with optional domain, ticks, formatter and title.
   /// @return The updated scatter-chart declaration.
   /// @throws std::invalid_argument during composition if value is categorical.
   ScatterChart XAxis(ChartAxis value) &&;
+
   /// Configures the numeric vertical axis.
   /// @param value A linear axis with optional domain, ticks, formatter and title.
   /// @return The updated scatter-chart declaration.
   /// @throws std::invalid_argument during composition if value is categorical.
   ScatterChart YAxis(ChartAxis value) &&;
+
   /// Configures the shared magnitude-to-area mapping for bubble data across visible series.
   /// @param value Optional magnitude domain and finite, nonnegative, nondecreasing area bounds in DIP squared.
   /// @return The updated scatter-chart declaration; data without magnitude keeps its fixed marker area.
   /// @throws std::invalid_argument during composition if the explicit domain or area range is invalid.
   ScatterChart SizeScale(ScatterSizeScale value) &&;
+
   /// Selects exact markers or representative screen-space sampling.
   /// @param value Exact or Representative; defaults to Exact.
   /// @return The updated scatter-chart declaration. Original identity/values and keyboard data remain available.
   ScatterChart Sampling(ScatterSampling value) &&;
+
   /// Overrides the default marker appearance for all scatter series.
   /// @param value Marker overrides layered over ChartTheme::scatter; unset fields inherit.
   /// @return The updated scatter-chart declaration; keyed SeriesStyle() overrides take precedence.
   ScatterChart Style(ScatterChartStyle value) &&;
+
   /// Overrides the marker appearance of one scatter series.
   /// @param key Stable key of a series present in the snapshot, including a currently hidden series.
   /// @param value Override fields layered over the default scatter style; replaces a prior override for key.
@@ -1072,12 +1324,11 @@ public:
 
 /// Displays nonnegative values as proportional circular slices.
 ///
-/// Slice colors use the chart palette selected by stable datum key. Labels and values remain ordinary application
-/// Views so callers can choose a layout that fits their use case. PieChart uses the same Title(), Appearance() and
-/// Style() and Accessibility() fluent naming as the other chart components; SliceStyle() supplies keyed paint overrides.
+/// Slice colors use the chart palette selected by stable datum key. SliceStyle() overrides the paint for
+/// individual keys. DataLabels() enables value or percentage labels inside slices with enough room.
 /// Set the component's height with Frame, including space for an optional title. Ordinary pies and donuts are
-/// static images; rounded donuts additionally provide pointer hover feedback. Legends, tooltips and selection
-/// remain application-owned Views and state.
+/// static images; rounded donuts additionally provide pointer hover feedback. Enable Legend() for a built-in
+/// informational legend or place a custom legend alongside the chart.
 /// @code
 /// PieChartData data({{"upload", "Upload", 72.0}, {"download", "Download", 28.0}});
 /// return PieChart(data)
@@ -1089,34 +1340,114 @@ class PieChart final : public View {
 public:
   /// Creates a proportional pie from an immutable data snapshot.
   explicit PieChart(PieChartData data);
+
+  /// Creates a pie or donut chart View from a snapshot of the supplied specification.
+  /// @param spec Initial data and styling. Subsequent fluent calls override only this declaration.
+  explicit PieChart(PieChartSpec spec);
+
   /// Sets a title rendered as an ordinary SDK Text View above the plotting surface.
   /// @param value Literal text or a generated localized resource; empty hides the title.
   /// @return The updated pie-chart declaration.
   PieChart Title(StringVariant value) &&;
+
   /// Overrides shared chart decoration without changing pie-slice styles.
-  /// @param value Chart-wide overrides. Pie charts apply the title typography and plotting background fields;
-  /// axis and interaction fields do not apply to a pie.
+  /// @param value Title, legend and plotting background overrides. Axis and interaction fields have no effect.
   /// @return The updated pie-chart declaration.
   PieChart Appearance(ChartStyle value) &&;
+
   /// Overrides the generated semantic summary for assistive technology.
   /// @param value ChartAccessibilityOptions::summary; an empty value uses the generated datum labels and shares.
   /// max_data_nodes does not apply because the pie is exposed as one summarized image.
   /// @return The updated pie-chart declaration.
   PieChart Accessibility(ChartAccessibilityOptions value) &&;
+
   /// Overrides slice fill and outline for every datum in the chart.
   /// @param value Override fields layered over ChartTheme::pie and the resolved palette; unset fields inherit.
   /// @return The updated pie-chart declaration. Keyed SliceStyle() overrides still take precedence.
   /// @throws std::invalid_argument during composition if the resolved style is invalid.
   PieChart Style(PieChartStyle value) &&;
+
   /// Overrides the fill and outline of one datum without copying the immutable data snapshot.
   /// @param key Stable key of a datum present in the snapshot.
   /// @param value Override fields layered over this chart's default pie style.
   /// @return The updated pie-chart declaration.
   /// @throws std::invalid_argument during composition if key is unknown, geometry fields are set, or a style is invalid.
   PieChart SliceStyle(std::string key, PieChartStyle value) &&;
+
+  /// Configures an optional informational slice legend alongside the pie.
+  /// Defaults to hidden (visible = false) so callers can continue placing custom legends as ordinary Views.
+  /// @param value Visibility and placement options; PieChart legends are informational.
+  /// @return The updated pie-chart declaration.
+  PieChart Legend(ChartLegendOptions value) &&;
+
+  /// Configures optional per-slice value or percentage labels drawn inside sufficiently large slices.
+  /// @param value Visibility, optional value formatter, and optional text style.
+  /// @return The updated pie-chart declaration.
+  PieChart DataLabels(ChartDataLabelOptions value) &&;
 private:
+  /// Pie specification and accessibility options captured by this declaration.
   std::shared_ptr<const charts_detail::PieConfig> config_;
+
   template <class F> PieChart Change(F&& update);
+};
+
+/// Paints a snapshot of a chart specification directly into a PaintContext without creating a View.
+/// The same painter can be reused for different bounds, themes and scales. Legend interaction and
+/// highlight styles apply only to Views. Construction rejects invalid data/axis combinations and keyed
+/// overrides with std::invalid_argument. Theme-dependent styles are resolved at paint time.
+/// For offscreen drawing, use literal text or resolve resource keys with Resources::GetString()
+/// before constructing the painter. A chart View can resolve keys during composition.
+/// @code
+/// const BarChartSpec spec{
+///   .data = sales_data,
+///   .title = "Quarterly sales",
+///   .data_labels = {.visible = true},
+/// };
+/// ChartPainter painter(spec);
+/// painter.Paint(paint, target_rect, {.scale = zoom});
+/// @endcode
+class ChartPainter {
+public:
+  /// Creates a reusable line chart painter.
+  /// @param spec Data and visual options captured by value for subsequent Paint() calls.
+  /// @throws std::invalid_argument if the axis scales or series keys do not match the data.
+  explicit ChartPainter(LineChartSpec spec);
+
+  /// Creates a reusable area chart painter.
+  /// @param spec Data and visual options captured by value for subsequent Paint() calls.
+  /// @throws std::invalid_argument if the axes, stack, baseline, interpolation or series keys are invalid.
+  explicit ChartPainter(AreaChartSpec spec);
+
+  /// Creates a reusable bar chart painter.
+  /// @param spec Data and visual options captured by value for subsequent Paint() calls.
+  /// @throws std::invalid_argument if the axes, stack values or series keys are invalid.
+  explicit ChartPainter(BarChartSpec spec);
+
+  /// Creates a reusable scatter or bubble chart painter.
+  /// @param spec Data and visual options captured by value for subsequent Paint() calls.
+  /// @throws std::invalid_argument if the axes, magnitude scale or series keys are invalid.
+  explicit ChartPainter(ScatterChartSpec spec);
+
+  /// Creates a reusable pie or donut chart painter.
+  /// @param spec Data and visual options captured by value for subsequent Paint() calls.
+  /// @throws std::invalid_argument if the slice keys, geometry or outlines are invalid.
+  explicit ChartPainter(PieChartSpec spec);
+
+  /// Paints the title, legend, axes, marks and labels within bounds, preserving the caller's clip and transform.
+  /// Nonpositive or nonfinite bounds skip drawing. Exceptions from label and tick formatters propagate.
+  /// @param paint Target PaintContext active in the caller's coordinate space.
+  /// @param bounds Target destination rectangle in paint's current coordinate space.
+  /// @param options Drawing scale, themes, text measurement, shaping and empty label.
+  /// @throws std::invalid_argument if resolved chart styles or options.scale are invalid.
+  /// @throws std::logic_error if the specification contains an unresolved resource key outside composition.
+  void Paint(PaintContext& paint, Rect bounds, const ChartPaintOptions& options = {}) const;
+
+private:
+  /// Immutable snapshot shared by copies of the painter.
+  struct Impl;
+
+  /// Keeps the validated specification and any precomputed Cartesian model alive across paints.
+  std::shared_ptr<const Impl> impl_;
 };
 
 } // namespace huxerui

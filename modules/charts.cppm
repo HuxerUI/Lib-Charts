@@ -15,9 +15,11 @@ export import huxerui;
 
 export namespace huxerui {
     using huxerui::AreaChart;
+    using huxerui::AreaChartSpec;
     using huxerui::AreaChartStyle;
     using huxerui::AreaMode;
     using huxerui::BarChart;
+    using huxerui::BarChartSpec;
     using huxerui::BarChartStyle;
     using huxerui::BarMode;
     using huxerui::CategoryChartData;
@@ -29,6 +31,7 @@ export namespace huxerui {
     using huxerui::ChartAxisStyle;
     using huxerui::ChartCategory;
     using huxerui::ChartCategoryValue;
+    using huxerui::ChartDataLabelOptions;
     using huxerui::ChartDatumIdentity;
     using huxerui::ChartDatumInfo;
     using huxerui::ChartDatumValue;
@@ -42,6 +45,8 @@ export namespace huxerui {
     using huxerui::ChartMarkerStyle;
     using huxerui::ChartNumericDomain;
     using huxerui::ChartOrientation;
+    using huxerui::ChartPaintOptions;
+    using huxerui::ChartPainter;
     using huxerui::ChartSampling;
     using huxerui::ChartScatterValue;
     using huxerui::ChartSeriesVisibilityRequest;
@@ -54,13 +59,16 @@ export namespace huxerui {
     using huxerui::ChartTooltipOptions;
     using huxerui::ChartXYValue;
     using huxerui::LineChart;
+    using huxerui::LineChartSpec;
     using huxerui::LineChartStyle;
     using huxerui::PieChart;
     using huxerui::PieChartData;
+    using huxerui::PieChartSpec;
     using huxerui::PieChartStyle;
     using huxerui::PieDatum;
     using huxerui::ScatterChart;
     using huxerui::ScatterChartData;
+    using huxerui::ScatterChartSpec;
     using huxerui::ScatterChartStyle;
     using huxerui::ScatterDatum;
     using huxerui::ScatterSampling;

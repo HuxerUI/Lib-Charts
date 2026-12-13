@@ -12,6 +12,7 @@ namespace {
 template <class T> void Override(std::optional<T>& target, const std::optional<T>& source) {
   if (source) target = source;
 }
+
 void Merge(ChartMarkerStyle& a, const ChartMarkerStyle& b) {
   Override(a.shape, b.shape);
   Override(a.visible, b.visible);
@@ -20,6 +21,7 @@ void Merge(ChartMarkerStyle& a, const ChartMarkerStyle& b) {
   Override(a.stroke, b.stroke);
   Override(a.stroke_style, b.stroke_style);
 }
+
 void Merge(ChartStyle& a, const ChartStyle& b) {
   Override(a.background, b.background);
   Override(a.title, b.title);
@@ -34,15 +36,6 @@ void Merge(ChartStyle& a, const ChartStyle& b) {
   Override(a.interaction.hit_slop, b.interaction.hit_slop);
 }
 
-struct MarkStyle {
-  Brush fill = Color::Transparent();
-  Brush stroke = Color::Transparent();
-  StrokeStyle stroke_style{.width = 2.0F, .cap = StrokeCap::Round, .join = StrokeJoin::Round};
-  ChartMarkerStyle marker;
-  float corner_radius = 3.0F;
-  bool operator==(const MarkStyle&) const = default;
-};
-
 void Merge(MarkStyle& out, const SeriesStyle& style) {
   std::visit([&](const auto& value) {
     if constexpr (requires { value.fill; }) if (value.fill) out.fill = *value.fill;
@@ -54,6 +47,7 @@ void Merge(MarkStyle& out, const SeriesStyle& style) {
 }
 
 void Nonnegative(float value) { Require(std::isfinite(value) && value >= 0.0F, "Chart style dimensions must be finite and nonnegative"); }
+
 void ValidateStroke(const StrokeStyle& style) {
   Nonnegative(style.width);
   Require(std::isfinite(style.miter_limit) && style.miter_limit >= 1.0F && std::isfinite(style.dash_offset), "Invalid chart stroke style");
@@ -81,107 +75,19 @@ bool SameMarkerGeometry(const std::vector<ChartMarkerStyle>& a, const std::vecto
   return true;
 }
 
-// Own resolved theme values and localized strings beyond the composition call. Retained callbacks must not
-// borrow Environment references or resolve composition-bound resources while painting or handling input.
-struct Presentation {
-  std::shared_ptr<const Config> config;
-  ChartStyle style;
-  std::vector<MarkStyle> marks;
-  std::vector<ChartMarkerStyle> markers;
-  std::string title;
-  std::string summary;
-  std::string x_title;
-  std::string y_title;
-  std::string empty_label;
-  std::string count_label;
-  std::string representative_label;
-  std::vector<std::string> series_labels;
-  std::vector<std::string> categories;
-  std::vector<std::optional<std::string>> x_tick_labels;
-  std::vector<std::optional<std::string>> y_tick_labels;
-  TextShapingOptions shaping;
-  TooltipStyle tooltip;
-  Color surface;
-  bool reduced_motion = false;
-};
-
 std::shared_ptr<const Presentation> UsePresentation(std::shared_ptr<const Config> config) {
-  auto out = std::make_shared<Presentation>();
-  out->config = std::move(config);
-  const auto& c = *out->config;
   const auto theme = UseTheme();
   const auto charts = UseEnvironment<ChartTheme>();
-  out->surface = theme.colors.surface;
-  out->style = ChartStyle{
-      .background = Brush(Color::Transparent()),
-      .title = TextStyle{Font::System(theme.typography.title_large), theme.colors.on_surface},
-      .axis = {.line = theme.colors.outline, .grid = theme.colors.surface_container_highest,
-               .text = TextStyle{Font::System(theme.typography.body_small), theme.colors.on_surface_variant}, .width = 1.0F},
-      .legend = {.text = TextStyle{Font::System(theme.typography.body_small), theme.colors.on_surface}, .spacing = theme.spacing.small},
-      .interaction = {.highlight = theme.colors.primary, .width = 2.0F, .hit_slop = 8.0F},
-  };
-  Merge(out->style, charts.common);
-  Merge(out->style, c.appearance);
-  Nonnegative(*out->style.axis.width);
-  Nonnegative(*out->style.legend.spacing);
-  Nonnegative(*out->style.interaction.width);
-  Nonnegative(*out->style.interaction.hit_slop);
-  Require(*out->style.interaction.hit_slop <= 128.0F, "Chart hit slop cannot exceed 128 DIPs");
-  out->title = UseString(c.title);
-  out->summary = UseString(c.accessibility.summary);
-  out->x_title = UseString(Access::Title(c.x));
-  out->y_title = UseString(Access::Title(c.y));
-  out->shaping.locale = std::string(UseEnvironment<Locale>().LanguageTag());
-  out->tooltip = UseEnvironment<TooltipStyle>();
-  out->reduced_motion = theme.motion.reduced_motion;
-  out->empty_label = UseString(::charts::strings::empty);
-  out->count_label = UseString(::charts::strings::count);
-  out->representative_label = UseString(::charts::strings::representative);
-  auto palette = charts.palette;
-  if (palette.empty()) palette = {theme.colors.primary, theme.colors.secondary, theme.colors.error,
-                                 theme.colors.on_surface_variant, theme.colors.outline};
-  for (const auto& e : c.data->entries) {
-    out->series_labels.push_back(UseString(e.label));
-    const auto color = palette[StableHash(e.key) % palette.size()];
-    auto area_color = color;
-    area_color.alpha *= 0.28F;
-    MarkStyle style{.fill = c.kind == Kind::Area ? Brush(area_color) : Brush(color), .stroke = color};
-    style.marker.shape = static_cast<ChartMarkerShape>((StableHash(e.key) / palette.size()) % 5);
-    style.marker.visible = c.kind == Kind::Scatter;
-    style.marker.area = 36.0F;
-    style.marker.stroke_style = StrokeStyle{.width = 1.0F};
-    // Apply theme, component and keyed overrides in order; the plot and legend consume this same final style.
-    switch (c.kind) {
-      case Kind::Line: Merge(style, charts.line); break;
-      case Kind::Area: Merge(style, charts.area); break;
-      case Kind::Bar: Merge(style, charts.bar); break;
-      case Kind::Scatter: Merge(style, charts.scatter); break;
-    }
-    Merge(style, c.style);
-    if (auto found = c.series_styles.find(e.key); found != c.series_styles.end()) Merge(style, found->second);
-    // Derive unspecified marker brushes last so they follow any overridden series fill or stroke.
-    if (!style.marker.fill) style.marker.fill = c.kind == Kind::Line ? style.stroke : style.fill;
-    if (!style.marker.stroke) style.marker.stroke = style.stroke;
-    Nonnegative(*style.marker.area);
-    Nonnegative(style.corner_radius);
-    ValidateStroke(style.stroke_style);
-    ValidateStroke(*style.marker.stroke_style);
-    out->markers.push_back(style.marker);
-    out->marks.push_back(std::move(style));
-  }
-  for (const auto& category : *c.data->categories) out->categories.push_back(UseString(category.label));
-  for (const auto& tick : Access::Ticks(c.x)) out->x_tick_labels.push_back(tick.label ? std::optional(UseString(*tick.label)) : std::nullopt);
-  for (const auto& tick : Access::Ticks(c.y)) out->y_tick_labels.push_back(tick.label ? std::optional(UseString(*tick.label)) : std::nullopt);
-  return out;
+  TextShapingOptions shaping;
+  shaping.locale = std::string(UseEnvironment<Locale>().LanguageTag());
+  auto presentation = ResolvePresentation(
+      std::move(config), theme, charts, shaping, UseString(::charts::strings::empty));
+  const auto& interaction = presentation->style.interaction;
+  Nonnegative(*interaction.width);
+  Nonnegative(*interaction.hit_slop);
+  Require(*interaction.hit_slop <= 128.0F, "Chart hit slop cannot exceed 128 DIPs");
+  return presentation;
 }
-
-struct TickLayout {
-  double value = 0.0;
-  std::string text;
-  TextRunMetrics metrics;
-  float position = 0.0F;
-  bool show_label = true;
-};
 
 std::string Format(const ChartAxis& axis, double value) {
   const auto& formatter = Access::Formatter(axis);
@@ -189,8 +95,8 @@ std::string Format(const ChartAxis& axis, double value) {
 }
 
 std::vector<TickLayout> Ticks(const ChartAxis& axis, ChartNumericDomain domain, float length,
-                            const Presentation& p, bool x, TextMeasurer& measurer) {
-  // Tick count is a density hint. PrepareGeometry performs final label collision checks using measured text.
+                            const Presentation& p, bool x, TextMeasurer* measurer) {
+  // Tick count is a density hint. LayoutCartesianSurface performs final label collision checks using measured text.
   std::vector<TickLayout> result;
   if (!Access::Visible(axis)) return result;
   const auto& explicit_labels = x ? p.x_tick_labels : p.y_tick_labels;
@@ -211,13 +117,27 @@ std::vector<TickLayout> Ticks(const ChartAxis& axis, ChartNumericDomain domain, 
       result.push_back({value, Format(axis, value)});
     }
   }
-  for (auto& tick : result) tick.metrics = measurer.MeasureRun(tick.text, *p.style.axis.text, p.shaping);
+  for (auto& tick : result) tick.metrics = MeasureChartTextRun(tick.text, *p.style.axis.text, p.shaping, measurer);
   return result;
 }
 
+/// Inputs retained by the interactive plotting surface for one View declaration.
 struct ChartSurface {
+  /// View options for selection, animation, tooltips and accessibility.
+  std::shared_ptr<const ViewConfig> config;
+  /// Resolved styles and labels shared by the plot and its legend.
   std::shared_ptr<const Presentation> presentation;
+  /// Theme style for the default tooltip content.
+  TooltipStyle tooltip;
+  /// Localized accessibility override. Empty text selects a generated summary.
+  std::string summary;
+  /// Localized unit following the visible datum count.
+  std::string count_label;
+  /// Accessibility notice for representative scatter sampling.
+  std::string representative_label;
+  /// Popup controller used to show and dismiss datum tooltips.
   PopupHandle popup;
+  /// View anchor for positions in plot coordinates.
   ViewHandle popup_target;
   class Extension;
 };
@@ -236,46 +156,141 @@ Path BarPath(const Mark& mark, ChartOrientation orientation, float radius) {
 
 enum class Highlight { Hover, Selection, Cursor };
 
-// Use compact representative geometry without reducing resolved brushes to a single palette color.
-void PaintLegend(PaintContext& paint, Size size, Kind kind, const MarkStyle& style) {
-  const Rect bounds{2.0F, 2.0F, std::max(0.0F, size.width - 4.0F), std::max(0.0F, size.height - 4.0F)};
-  const Point center{size.width / 2.0F, size.height / 2.0F};
-  paint.PushClip({0.0F, 0.0F, size.width, size.height});
-  if (kind == Kind::Line) {
-    Path line;
-    line.MoveTo({bounds.x, center.y}).LineTo({bounds.x + bounds.width, center.y});
-    paint.StrokePath(line, style.stroke, bounds, style.stroke_style);
-  } else if (kind == Kind::Area || kind == Kind::Bar) {
-    const auto path = Path::RoundedRect(bounds, CornerRadii{kind == Kind::Bar ? style.corner_radius : 0.0F});
-    paint.FillPath(path, style.fill, bounds);
-    if (kind == Kind::Area) {
-      Path line;
-      line.MoveTo({bounds.x, bounds.y}).LineTo({bounds.x + bounds.width, bounds.y});
-      paint.StrokePath(line, style.stroke, bounds, style.stroke_style);
-    } else {
-      paint.StrokePath(path, style.stroke, bounds, style.stroke_style);
+std::string FormatDataLabel(const Config& c, const Mark& mark) {
+  const auto info = DatumInfo(*c.data, mark);
+  const auto& options = *c.data_labels;
+  if (options.formatter) {
+    const double raw = std::visit([](const auto& value) -> double {
+      if constexpr (requires { value.value; }) return value.value;
+      else return value.y;
+    }, info.value);
+    return options.formatter(raw);
+  }
+  if (info.normalized_value) return Number(*info.normalized_value * 100.0) + "%";
+  const double raw = std::visit([](const auto& value) -> double {
+    if constexpr (requires { value.value; }) return value.value;
+    else return value.y;
+  }, info.value);
+  return Format(c.y, raw);
+}
+
+void DrawAxisLabel(PaintContext& paint, const Presentation& p, const TickLayout& tick,
+                   Point origin, bool exact_metrics, Rect fallback_box, TextAlign fallback_align) {
+  if (exact_metrics) {
+    paint.DrawTextRun({origin.x, origin.y, tick.metrics.advance, tick.metrics.font_metrics.LineHeight()},
+                      {origin.x, origin.y + tick.metrics.font_metrics.ascent}, tick.text, *p.style.axis.text, p.shaping);
+  } else {
+    paint.DrawText(fallback_box, tick.text, *p.style.axis.text,
+                   {.shaping = p.shaping, .align = fallback_align,
+                    .vertical_align = TextVerticalAlign::Center, .wrap = TextWrap::NoWrap});
+  }
+}
+
+void PaintCartesianMarks(PaintContext& paint, const Presentation& p, const Geometry& geometry, float opacity) {
+  const auto& c = *p.config;
+  // Explicit plot-wide brush bounds keep gradients continuous across separately clipped contours and bars.
+  for (const auto& contour : geometry.contours) {
+    const auto& style = p.marks[contour.series];
+    if (c.kind == Kind::Area) paint.FillPath(contour.fill, WithOpacity(style.fill, opacity), geometry.plot);
+    paint.StrokePath(contour.line, WithOpacity(style.stroke, opacity), geometry.plot, style.stroke_style);
+  }
+  for (const auto& mark : geometry.marks) {
+    const auto& style = p.marks[mark.series];
+    if (c.kind == Kind::Bar) {
+      const auto path = BarPath(mark, c.orientation, style.corner_radius);
+      paint.FillPath(path, WithOpacity(style.fill, opacity), geometry.plot);
+      paint.StrokePath(path, WithOpacity(style.stroke, opacity), geometry.plot, style.stroke_style);
+    } else if (style.marker.visible.value_or(false) && mark.area > 0.0F) {
+      const auto path = MarkerPath(mark.point, mark.area, mark.shape);
+      paint.FillPath(path, WithOpacity(*style.marker.fill, opacity));
+      paint.StrokePath(path, WithOpacity(*style.marker.stroke, opacity), *style.marker.stroke_style);
     }
   }
-  if (kind != Kind::Bar && style.marker.visible.value_or(false) && style.marker.area.value_or(0.0F) > 0.0F) {
-    const auto path = MarkerPath(center, 48.0F, *style.marker.shape);
-    paint.FillPath(path, *style.marker.fill);
-    paint.StrokePath(path, *style.marker.stroke, *style.marker.stroke_style);
+}
+
+void PaintCartesianDataLabels(PaintContext& paint, const Presentation& p, const CartesianSurfaceLayout& layout,
+                              float opacity, TextMeasurer* measurer) {
+  const auto& c = *p.config;
+  if (!c.data_labels || !c.data_labels->visible || opacity <= 0.0F) return;
+  auto label_style = c.data_labels->text.value_or(*p.style.axis.text);
+  label_style.foreground.alpha *= opacity;
+  const Rect bounds = layout.bounds;
+  const Rect plot = layout.plot;
+  if (bounds.IsEmpty() || plot.IsEmpty()) return;
+  const bool horizontal_bar = c.kind == Kind::Bar && c.orientation == ChartOrientation::Horizontal;
+  const bool stacked_bar = c.kind == Kind::Bar && c.bar_mode != BarMode::Grouped;
+  std::vector<Rect> placed;
+  for (const auto& mark : layout.geometry.marks) {
+    if (c.kind != Kind::Bar && !plot.Contains(mark.point)) continue;
+    if (c.kind == Kind::Bar && !mark.bounds.Intersects(plot)) continue;
+    const std::string text = FormatDataLabel(c, mark);
+    if (text.empty()) continue;
+    const auto metrics = MeasureChartTextRun(text, label_style, p.shaping, measurer);
+    const float w = std::max(8.0F, metrics.advance + 4.0F);
+    const float h = std::max(8.0F, metrics.font_metrics.LineHeight());
+    Rect box{};
+    TextAlign align = TextAlign::Center;
+    if (c.kind == Kind::Bar) {
+      if (stacked_bar && !mark.exposed) {
+        if (mark.bounds.width < w + 2.0F || mark.bounds.height < h + 2.0F) continue;
+        box = {mark.bounds.x + (mark.bounds.width - w) * 0.5F,
+               mark.bounds.y + (mark.bounds.height - h) * 0.5F, w, h};
+      } else if (horizontal_bar) {
+        const bool positive = mark.point.x >= mark.baseline.x;
+        const float cy = mark.bounds.y + (mark.bounds.height - h) * 0.5F;
+        if (positive) {
+          box = {mark.bounds.x + mark.bounds.width + 3.0F, cy, w, h};
+          align = TextAlign::Leading;
+        } else {
+          box = {mark.bounds.x - w - 3.0F, cy, w, h};
+          align = TextAlign::Trailing;
+        }
+      } else {
+        const bool positive = mark.point.y <= mark.baseline.y;
+        const float cx = mark.bounds.x + (mark.bounds.width - w) * 0.5F;
+        box = positive ? Rect{cx, mark.bounds.y - h - 2.0F, w, h}
+                       : Rect{cx, mark.bounds.y + mark.bounds.height + 2.0F, w, h};
+      }
+    } else {
+      const auto& style = p.marks[mark.series];
+      const bool marker_visible = style.marker.visible.value_or(false) && mark.area > 0.0F;
+      const float top_edge = marker_visible ? mark.bounds.y : mark.point.y;
+      const float bottom_edge = marker_visible ? (mark.bounds.y + mark.bounds.height) : mark.point.y;
+      float y = top_edge - h - 3.0F;
+      if (y < bounds.y) y = bottom_edge + 3.0F;
+      box = {mark.point.x - w * 0.5F, y, w, h};
+    }
+    if (box.width <= bounds.width) {
+      box.x = std::clamp(box.x, bounds.x, bounds.x + bounds.width - box.width);
+    }
+    if (box.x < bounds.x - 1.0F || box.x + box.width > bounds.x + bounds.width + 1.0F ||
+        box.y < bounds.y - 1.0F || box.y + box.height > bounds.y + bounds.height + 1.0F) {
+      continue;
+    }
+    const Rect padded{box.x - 1.5F, box.y - 1.0F, box.width + 3.0F, box.height + 2.0F};
+    if (std::any_of(placed.begin(), placed.end(), [&](const Rect& other) { return other.Intersects(padded); })) {
+      continue;
+    }
+    placed.push_back(padded);
+    paint.DrawText(box, text, label_style,
+                   {.shaping = p.shaping, .align = align,
+                    .vertical_align = TextVerticalAlign::Center, .wrap = TextWrap::NoWrap});
   }
-  paint.PopClip();
 }
 
 class ChartSurface::Extension final : public NodeExtension {
 public:
-  Extension(ViewNode&, const ChartSurface& spec) : spec_(spec), model_(BuildModel(*spec.presentation->config)) {}
+  Extension(ViewNode&, const ChartSurface& spec) : spec_(spec), model_(BuildModel(*spec.config)) {}
+
   ~Extension() override { DismissTooltip(); }
 
   void Update(ViewNode&, const ChartSurface& spec) {
-    const auto& previous = *spec_.presentation->config;
-    const auto& next = *spec.presentation->config;
+    const auto& previous = *spec_.config;
+    const auto& next = *spec.config;
     const bool changed_model = !SameModel(previous, next);
     if (changed_model && next.animation.enabled && !spec.presentation->reduced_motion) {
       // Retain the old data with its geometry until stable keys have matched old and new mark indices.
-      animation_from_ = geometry_;
+      animation_from_ = layout_.geometry;
       animation_data_ = previous.data;
     }
     if (changed_model) model_ = BuildModel(next);
@@ -288,7 +303,8 @@ public:
     dirty_layout_ = dirty_layout_ || changed_geometry || !Access::Equal(previous.x, next.x) ||
         !Access::Equal(previous.y, next.y) || spec_.presentation->style.axis != spec.presentation->style.axis ||
         spec_.presentation->categories != spec.presentation->categories ||
-        spec_.presentation->shaping != spec.presentation->shaping;
+        spec_.presentation->shaping != spec.presentation->shaping ||
+        previous.data_labels != next.data_labels;
     animate_next_ = animate_next_ || (changed_model && next.animation.enabled && !spec.presentation->reduced_motion);
     spec_ = spec;
     if (!dirty_layout_) { RefreshPins(); RebuildSemantics(); }
@@ -302,11 +318,11 @@ public:
     // is borrowed only for this pass; cached tick metrics let unchanged frames avoid measuring again.
     enabled_ = node.IsEnabled();
     const auto bounds = node.ContentBounds();
-    if (bounds != bounds_) { bounds_ = bounds; dirty_layout_ = true; }
+    if (bounds != layout_.bounds) dirty_layout_ = true;
     if (!dirty_layout_) {
       if (!animation_dirty_) return PaintInvalidation::None;
       if (animation_from_ && animation_target_) {
-        geometry_ = InterpolateGeometry(*animation_from_, *animation_target_, motion_.Value(), C().interpolation);
+        layout_.geometry = InterpolateGeometry(*animation_from_, *animation_target_, motion_.Value(), C().interpolation);
         RebuildSemantics();
       }
       animation_dirty_ = false;
@@ -316,46 +332,11 @@ public:
     }
     const auto& p = P();
     const auto& c = C();
-    const bool horizontal = c.kind == Kind::Bar && c.orientation == ChartOrientation::Horizontal;
-    const auto& horizontal_axis = horizontal ? c.y : c.x;
-    const auto& vertical_axis = horizontal ? c.x : c.y;
-    x_ticks_ = Ticks(horizontal_axis, horizontal ? model_.y : model_.x, bounds.width, p, !horizontal, measurer);
-    y_ticks_ = Ticks(vertical_axis, horizontal ? model_.x : model_.y, bounds.height, p, horizontal, measurer);
-    float label_width = 0.0F;
-    float label_height = 0.0F;
-    for (const auto& t : y_ticks_) label_width = std::max(label_width, t.metrics.advance);
-    for (const auto& t : x_ticks_) label_height = std::max(label_height, t.metrics.font_metrics.LineHeight());
-    const bool vertical_labels = Access::Visible(vertical_axis) && Access::Labels(vertical_axis);
-    const bool horizontal_labels = Access::Visible(horizontal_axis) && Access::Labels(horizontal_axis);
-    // Cap label gutters relative to the available size so long labels cannot consume the entire plot.
-    float left = vertical_labels ? std::min(label_width + 10.0F, bounds.width * 0.3F) : 4.0F;
-    float bottom = horizontal_labels ? std::min(label_height + 12.0F, bounds.height * 0.25F) : 4.0F;
-    const auto& xtitle = horizontal ? p.y_title : p.x_title;
-    const auto& ytitle = horizontal ? p.x_title : p.y_title;
-    if (!xtitle.empty() && Access::Visible(horizontal_axis)) bottom += std::min(20.0F, bounds.height * 0.1F);
-    const float top = !ytitle.empty() && Access::Visible(vertical_axis) ? std::min(24.0F, bounds.height * 0.15F) : 6.0F;
-    Rect plot{bounds.x + left, bounds.y + top, std::max(0.0F, bounds.width - left - 8.0F),
-              std::max(0.0F, bounds.height - top - bottom)};
     std::vector<ChartDatumIdentity> pins;
     if (c.selection) pins.push_back(*c.selection);
     if (cursor_) pins.push_back(*cursor_);
-    geometry_ = BuildGeometry(c, model_, plot, p.markers, pins);
-    base_mark_count_ = geometry_.marks.size();
-    float last_right = -std::numeric_limits<float>::infinity();
-    for (auto& t : x_ticks_) {
-      t.position = plot.x + static_cast<float>(Fraction(t.value, horizontal ? model_.y : model_.x)) * plot.width;
-      t.show_label = horizontal_labels && t.metrics.advance <= bounds.width && t.position - t.metrics.advance / 2 >= last_right;
-      if (t.show_label) last_right = t.position + t.metrics.advance / 2 + 8.0F;
-    }
-    float last_bottom = -std::numeric_limits<float>::infinity();
-    for (auto& t : y_ticks_) t.position = horizontal ? plot.y + static_cast<float>(Fraction(t.value, model_.x)) * plot.height :
-        plot.y + (1.0F - static_cast<float>(Fraction(t.value, model_.y))) * plot.height;
-    std::sort(y_ticks_.begin(), y_ticks_.end(), [](const auto& a, const auto& b) { return a.position < b.position; });
-    for (auto& t : y_ticks_) {
-      const float height = t.metrics.font_metrics.LineHeight();
-      t.show_label = vertical_labels && t.metrics.advance + 8.0F <= left && t.position - height / 2 >= last_bottom;
-      if (t.show_label) last_bottom = t.position + height / 2 + 4.0F;
-    }
+    layout_ = LayoutCartesianSurface(p, model_, bounds, &measurer, pins);
+    base_mark_count_ = layout_.geometry.marks.size();
     dirty_layout_ = false;
     if (cursor_ && !Find(*cursor_)) cursor_.reset();
     if (hover_ && !Find(*hover_)) { hover_.reset(); hover_notification_pending_ = true; }
@@ -366,8 +347,8 @@ public:
       motion_.Set(0.0F);
       motion_.AnimateTo(1.0F, c.animation.update);
       if (animation_from_) {
-        animation_target_ = geometry_;
-        geometry_ = InterpolateGeometry(*animation_from_, *animation_target_, 0.0F, c.interpolation);
+        animation_target_ = layout_.geometry;
+        layout_.geometry = InterpolateGeometry(*animation_from_, *animation_target_, 0.0F, c.interpolation);
       }
       animate_next_ = false;
       RebuildSemantics();
@@ -397,11 +378,13 @@ public:
     return {.needs_frame = advance.needs_frame || dirty_layout_ || tooltip_dirty_, .wake_after = advance.wake_after};
   }
 
-  bool HitTest(ViewNode&, Point point) const override { return geometry_.plot.Contains(point); }
-  bool HoverHitTest(ViewNode&, Point point) const override { return geometry_.plot.Contains(point); }
+  bool HitTest(ViewNode&, Point point) const override { return layout_.plot.Contains(point); }
+
+  bool HoverHitTest(ViewNode&, Point point) const override { return layout_.plot.Contains(point); }
 
   void OnHover(ViewNode&, const HoverEvent& event) override {
-    const auto hit = event.type == HoverEventType::Leave ? std::nullopt : Hit(geometry_, event.position, Slop());
+    const auto hit = event.type == HoverEventType::Leave ? std::nullopt :
+        Hit(layout_.geometry, event.position, Slop());
     std::optional<ChartDatumIdentity> next;
     if (hit) next = Info(*hit).identity;
     // Moving within one datum is not an identity transition and must not repeatedly emit HoverChanged.
@@ -428,7 +411,7 @@ public:
         pressed_.reset();
         return PointerResult::Ignored;
       }
-      auto hit = Hit(geometry_, event.position, Slop());
+      auto hit = Hit(layout_.geometry, event.position, Slop());
       if (!hit) return PointerResult::Ignored;
       pressed_ = Info(*hit).identity;
       pointer_id_ = event.pointer_id;
@@ -447,7 +430,7 @@ public:
       // Re-hit the current geometry and compare stable identities because data may change between Down and Up.
       const auto identity = *pressed_;
       pressed_.reset();
-      const auto hit = Hit(geometry_, event.position, Slop());
+      const auto hit = Hit(layout_.geometry, event.position, Slop());
       if (event.changed_button == PointerButton::Primary && event.pressed_buttons == PointerButton::None &&
           hit && Info(*hit).identity == identity) {
         Activate(*hit);
@@ -495,9 +478,9 @@ public:
   }
 
   void BuildSemantics(SemanticBuilder& builder) const override {
-    std::string summary = P().summary;
-    if (summary.empty()) summary = model_.count == 0 ? P().empty_label : Number(static_cast<double>(model_.count)) + " " + P().count_label;
-    if (C().scatter_sampling == ScatterSampling::Representative) summary += "; " + P().representative_label;
+    std::string summary = spec_.summary;
+    if (summary.empty()) summary = model_.count == 0 ? P().empty_label : Number(static_cast<double>(model_.count)) + " " + spec_.count_label;
+    if (C().scatter_sampling == ScatterSampling::Representative) summary += "; " + spec_.representative_label;
     builder.SetOwner(Semantics{.role = SemanticRole::Generic, .label = summary,
                                .collection = SemanticCollection{.item_count = model_.count}});
     // Expose bounded virtual data children rather than allocating a View for every sample.
@@ -505,11 +488,11 @@ public:
     for (const auto& [id, index] : semantic_marks_) {
       const auto info = Info(index);
       const auto context = TooltipContext(info);
-      const auto& mark = geometry_.marks[index];
+      const auto& mark = layout_.geometry.marks[index];
       Rect bounds = mark.bounds;
       if (bounds.width < 12.0F) { bounds.x -= (12.0F - bounds.width) / 2; bounds.width = 12.0F; }
       if (bounds.height < 12.0F) { bounds.y -= (12.0F - bounds.height) / 2; bounds.height = 12.0F; }
-      builder.AddChild(id, bounds.Intersection(geometry_.plot),
+      builder.AddChild(id, bounds.Intersection(layout_.plot),
                        Semantics{.role = SemanticRole::Generic, .label = context.series_label + ", " + context.position_text,
                                  .value = context.value_text, .selected = C().selection == info.identity,
                                  .collection_item = SemanticCollectionItem{.index = info.datum_index, .row_index = info.series_index}}, enabled_);
@@ -540,57 +523,30 @@ public:
   }
 
   void PaintBehindContent(const ViewNode&, PaintContext& paint) const override {
-    const auto& p = P();
-    const auto& c = C();
-    const auto plot = geometry_.plot;
-    if (bounds_.IsEmpty()) return;
-    paint.PushClip(bounds_);
-    paint.DrawRect(plot, *p.style.background);
-    const bool horizontal = c.kind == Kind::Bar && c.orientation == ChartOrientation::Horizontal;
-    const auto& xa = horizontal ? c.y : c.x;
-    const auto& ya = horizontal ? c.x : c.y;
-    const StrokeStyle stroke{.width = *p.style.axis.width};
-    for (const auto& t : x_ticks_) {
-      if (Access::Grid(xa)) paint.DrawLine({t.position, plot.y}, {t.position, plot.y + plot.height}, *p.style.axis.grid, stroke);
-      paint.DrawLine({t.position, plot.y + plot.height}, {t.position, plot.y + plot.height + 4.0F}, *p.style.axis.line, stroke);
-      if (t.show_label) DrawLabel(paint, t, {std::clamp(t.position - t.metrics.advance / 2, bounds_.x,
-          std::max(bounds_.x, bounds_.x + bounds_.width - t.metrics.advance)), plot.y + plot.height + 7.0F});
-    }
-    for (const auto& t : y_ticks_) {
-      if (Access::Grid(ya)) paint.DrawLine({plot.x, t.position}, {plot.x + plot.width, t.position}, *p.style.axis.grid, stroke);
-      paint.DrawLine({plot.x - 4.0F, t.position}, {plot.x, t.position}, *p.style.axis.line, stroke);
-      if (t.show_label) DrawLabel(paint, t, {plot.x - 8.0F - t.metrics.advance, t.position - t.metrics.font_metrics.LineHeight() / 2});
-    }
-    if (Access::Visible(xa)) paint.DrawLine({plot.x, plot.y + plot.height}, {plot.x + plot.width, plot.y + plot.height}, *p.style.axis.line, stroke);
-    if (Access::Visible(ya)) paint.DrawLine({plot.x, plot.y}, {plot.x, plot.y + plot.height}, *p.style.axis.line, stroke);
-    if (Access::Visible(xa)) paint.DrawText({plot.x, bounds_.y + bounds_.height - 19.0F, plot.width, 19.0F},
-        horizontal ? p.y_title : p.x_title, *p.style.axis.text, {.shaping = p.shaping, .align = TextAlign::Center, .wrap = TextWrap::NoWrap});
-    if (Access::Visible(ya)) paint.DrawText({plot.x, bounds_.y, plot.width, 20.0F}, horizontal ? p.x_title : p.y_title,
-        *p.style.axis.text, {.shaping = p.shaping, .wrap = TextWrap::NoWrap});
-    paint.PushClip(plot);
-    PaintMarks(paint);
-    if (model_.count == 0) paint.DrawText(plot, p.empty_label, *p.style.axis.text,
-        {.shaping = p.shaping, .align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
-    paint.PopClip();
-    paint.PopClip();
+    if (layout_.bounds.IsEmpty()) return;
+    // Matched updates morph at full opacity; unmatched updates reuse motion progress for a fade-in.
+    const float opacity = animation_target_ ? 1.0F : motion_.Value();
+    PaintCartesianSurface(paint, P(), model_, layout_, opacity);
   }
 
   void PaintAboveContent(const ViewNode&, PaintContext& paint) const override {
     // Transient highlights live in the foreground so hover can repaint without rerecording axes and data marks.
-    paint.PushClip(geometry_.plot);
+    ClipGuard clip(paint, layout_.plot);
     const auto keyboard = focused_ && keyboard_cursor_ ? cursor_ : std::nullopt;
     // Resolve overlapping states by identity before painting; alpha must not accumulate on the same datum.
     if (hover_ && hover_ != C().selection && hover_ != keyboard) PaintHighlight(paint, *hover_, Highlight::Hover);
     if (C().selection && C().selection != keyboard) PaintHighlight(paint, *C().selection, Highlight::Selection);
     if (keyboard) PaintHighlight(paint, *keyboard, Highlight::Cursor);
-    paint.PopClip();
   }
 
 private:
   const Presentation& P() const { return *spec_.presentation; }
-  const Config& C() const { return *P().config; }
+
+  const ViewConfig& C() const { return *spec_.config; }
+
   float Slop() const { return *P().style.interaction.hit_slop; }
-  ChartDatumInfo Info(std::size_t i) const { return DatumInfo(*C().data, geometry_.marks[i]); }
+
+  ChartDatumInfo Info(std::size_t i) const { return DatumInfo(*C().data, layout_.geometry.marks[i]); }
 
   void PaintHighlight(PaintContext& paint, const ChartDatumIdentity& identity, Highlight state) const {
     const auto found = Find(identity);
@@ -598,7 +554,7 @@ private:
     auto color = *P().style.interaction.highlight;
     if (!found || width == 0.0F || color.alpha == 0.0F) return;
     if (state == Highlight::Hover) color.alpha *= 0.45F;
-    const auto& mark = geometry_.marks[*found];
+    const auto& mark = layout_.geometry.marks[*found];
     const auto& style = P().marks[mark.series];
     Path outline;
     if (C().kind == Kind::Bar) {
@@ -633,7 +589,8 @@ private:
   void RefreshPins() {
     // Extra interaction pins form a disposable suffix; contour indices continue to reference the base geometry.
     // Replacing that suffix prevents cursor movement from accumulating marks removed by sampling.
-    if (geometry_.marks.size() > base_mark_count_) geometry_.marks.resize(base_mark_count_);
+    auto& marks = layout_.geometry.marks;
+    if (marks.size() > base_mark_count_) marks.resize(base_mark_count_);
     std::vector<ChartDatumIdentity> pins;
     if (C().selection) pins.push_back(*C().selection);
     if (cursor_) pins.push_back(*cursor_);
@@ -643,15 +600,15 @@ private:
         const auto& entry = C().data->entries[s];
         if (!entry.visible || entry.key != identity.series_key) continue;
         auto found = entry.index->by_key.find(identity.datum_key);
-        if (found != entry.index->by_key.end()) if (auto mark = Project(s, found->second)) geometry_.marks.push_back(*mark);
+        if (found != entry.index->by_key.end()) if (auto mark = Project(s, found->second)) marks.push_back(*mark);
       }
     }
-    RefreshHitIndex(geometry_);
+    RefreshHitIndex(layout_.geometry);
   }
 
   void MatchAnimation() {
-    if (!animation_from_ || !animation_data_ || animation_from_->marks.size() != geometry_.marks.size() ||
-        animation_from_->contours.size() != geometry_.contours.size()) {
+    if (!animation_from_ || !animation_data_ || animation_from_->marks.size() != layout_.geometry.marks.size() ||
+        animation_from_->contours.size() != layout_.geometry.contours.size()) {
       animation_from_.reset();
       return;
     }
@@ -662,7 +619,7 @@ private:
       });
     };
     // Clipping can change path topology; fade instead of morphing saturated offscreen anchors.
-    if (clipped(*animation_from_) || clipped(geometry_)) {
+    if (clipped(*animation_from_) || clipped(layout_.geometry)) {
       animation_from_.reset();
       return;
     }
@@ -671,9 +628,9 @@ private:
       previous.emplace(IdentityKey(DatumInfo(*animation_data_, animation_from_->marks[i]).identity), i);
     }
     // Align old positions with target mark order by identity, not by transient geometry-vector position.
-    Geometry matched = geometry_;
+    Geometry matched = layout_.geometry;
     std::vector<std::size_t> mapping;
-    for (std::size_t i = 0; i < geometry_.marks.size(); ++i) {
+    for (std::size_t i = 0; i < layout_.geometry.marks.size(); ++i) {
       auto found = previous.find(IdentityKey(Info(i).identity));
       if (found == previous.end()) { animation_from_.reset(); return; }
       matched.marks[i] = animation_from_->marks[found->second];
@@ -684,7 +641,7 @@ private:
     for (const auto& contour : animation_from_->contours) {
       for (std::size_t i = 1; i < contour.marks.size(); ++i) previous_neighbors[contour.marks[i]] = contour.marks[i - 1];
     }
-    for (const auto& contour : geometry_.contours) {
+    for (const auto& contour : layout_.geometry.contours) {
       for (std::size_t i = 1; i < contour.marks.size(); ++i) {
         const auto found = previous_neighbors.find(mapping[contour.marks[i]]);
         if (found == previous_neighbors.end() || found->second != mapping[contour.marks[i - 1]]) {
@@ -697,12 +654,12 @@ private:
   }
 
   std::optional<std::size_t> Find(const ChartDatumIdentity& identity) const {
-    for (std::size_t i = 0; i < geometry_.marks.size(); ++i) {
-      const auto& mark = geometry_.marks[i];
+    for (std::size_t i = 0; i < layout_.geometry.marks.size(); ++i) {
+      const auto& mark = layout_.geometry.marks[i];
       if (C().data->entries[mark.series].key != identity.series_key) continue;
       auto sample = C().data->entries[mark.series].index->by_key.find(identity.datum_key);
       if (sample != C().data->entries[mark.series].index->by_key.end() && sample->second == mark.sample &&
-          (geometry_.plot.Contains(mark.point) || (C().kind == Kind::Bar && mark.bounds.Intersects(geometry_.plot)))) return i;
+          (layout_.plot.Contains(mark.point) || (C().kind == Kind::Bar && mark.bounds.Intersects(layout_.plot)))) return i;
     }
     return {};
   }
@@ -733,7 +690,7 @@ private:
         if (s < series) ++slot;
       }
     }
-    return ProjectMark(C(), model_, geometry_.plot, series, p, P().markers[series], slot, visible_count);
+    return ProjectMark(C(), model_, layout_.plot, series, p, P().markers[series], slot, visible_count);
   }
 
   // Navigate the unsampled model so display reduction never makes intermediate source data unreachable.
@@ -751,7 +708,7 @@ private:
       }
       return {};
     }
-    const auto& from = geometry_.marks[*current];
+    const auto& from = layout_.geometry.marks[*current];
     const auto& raw = model_.series[from.series][from.sample];
     const bool horizontal = C().kind == Kind::Bar && C().orientation == ChartOrientation::Horizontal;
     const bool along = horizontal ? (key == Key::ArrowUp || key == Key::ArrowDown) : (key == Key::ArrowLeft || key == Key::ArrowRight);
@@ -781,14 +738,14 @@ private:
     }
     std::optional<Mark> nearest;
     double best = std::numeric_limits<double>::infinity();
-    const double fx = Fraction(raw.x, model_.x) * geometry_.plot.width;
-    const double fy = Fraction(raw.upper, model_.y) * geometry_.plot.height;
+    const double fx = Fraction(raw.x, model_.x) * layout_.plot.width;
+    const double fy = Fraction(raw.upper, model_.y) * layout_.plot.height;
     for (std::size_t s = 0; s < model_.series.size(); ++s) {
       for (std::size_t i = 0; i < model_.series[s].size(); ++i) {
         const auto& sample = model_.series[s][i];
         if (sample.gap || sample.x < model_.x.min || sample.x > model_.x.max || sample.upper < model_.y.min || sample.upper > model_.y.max) continue;
-        const double dx = Fraction(sample.x, model_.x) * geometry_.plot.width - fx;
-        const double dy = fy - Fraction(sample.upper, model_.y) * geometry_.plot.height;
+        const double dx = Fraction(sample.x, model_.x) * layout_.plot.width - fx;
+        const double dy = fy - Fraction(sample.upper, model_.y) * layout_.plot.height;
         const double direction = key == Key::ArrowRight ? dx : key == Key::ArrowLeft ? -dx : key == Key::ArrowDown ? dy : -dy;
         if (direction <= 0) continue;
         const double distance = std::hypot(dx, dy);
@@ -831,7 +788,7 @@ private:
     if (!enabled_ || !C().tooltip->enabled || !mark) { DismissTooltip(); return; }
     auto context = TooltipContext(Info(*mark));
     auto custom = C().tooltip->content;
-    const auto style = P().tooltip;
+    const auto style = spec_.tooltip;
     // Popup content may be built after this callback returns; capture owned values rather than geometry references.
     ViewFactory factory = [context, custom, style] {
       if (custom) return custom(context);
@@ -840,7 +797,7 @@ private:
           .With(Padding(style.padding), Background(style.background), CornerRadius(style.corner_radii),
                 style.shadow, Frame{.max_width = style.maximum_width, .min_height = style.minimum_height});
     };
-    const auto anchor = geometry_.marks[*mark].bounds;
+    const auto anchor = layout_.geometry.marks[*mark].bounds;
     // Move the existing anchored popup and replace content only when needed, instead of dismissing on every move.
     if (tooltip_id_) {
       if (!spec_.popup.UpdateAnchor(*tooltip_id_, anchor)) tooltip_id_.reset();
@@ -858,8 +815,8 @@ private:
     std::unordered_set<std::uint64_t> ids;
     auto add = [&](std::size_t index) {
       if (semantic_marks_.size() >= C().accessibility.max_data_nodes || !selected.insert(index).second) return;
-      const auto& mark = geometry_.marks[index];
-      if (!geometry_.plot.Contains(mark.point) && !(C().kind == Kind::Bar && mark.bounds.Intersects(geometry_.plot))) return;
+      const auto& mark = layout_.geometry.marks[index];
+      if (!layout_.plot.Contains(mark.point) && !(C().kind == Kind::Bar && mark.bounds.Intersects(layout_.plot))) return;
       const auto identity = Info(index).identity;
       auto id = StableHash(IdentityKey(identity));
       // Reserve zero and resolve the unlikely hash collision within this chart's exposed semantic children.
@@ -870,51 +827,20 @@ private:
     // Allocate the bounded semantic budget to selection and cursor first, then sample the remaining marks.
     if (C().selection) if (auto index = Find(*C().selection)) add(*index);
     if (cursor_) if (auto index = Find(*cursor_)) add(*index);
-    const auto count = geometry_.marks.size();
+    const auto count = layout_.geometry.marks.size();
     const auto stride = std::max<std::size_t>(1, count / C().accessibility.max_data_nodes);
     for (std::size_t i = 0; i < count; i += stride) add(i);
     InvalidateSemantics();
   }
 
-  void DrawLabel(PaintContext& paint, const TickLayout& tick, Point origin) const {
-    paint.DrawTextRun({origin.x, origin.y, tick.metrics.advance, tick.metrics.font_metrics.LineHeight()},
-                      {origin.x, origin.y + tick.metrics.font_metrics.ascent}, tick.text, *P().style.axis.text, P().shaping);
-  }
-
-  void PaintMarks(PaintContext& paint) const {
-    const auto& c = C();
-    // Matched updates morph at full opacity; unmatched updates reuse motion progress for a fade-in.
-    const float opacity = animation_target_ ? 1.0F : motion_.Value();
-    // Explicit plot-wide brush bounds keep gradients continuous across separately clipped contours and bars.
-    for (const auto& contour : geometry_.contours) {
-      const auto& style = P().marks[contour.series];
-      if (c.kind == Kind::Area) paint.FillPath(contour.fill, WithOpacity(style.fill, opacity), geometry_.plot);
-      paint.StrokePath(contour.line, WithOpacity(style.stroke, opacity), geometry_.plot, style.stroke_style);
-    }
-    for (const auto& mark : geometry_.marks) {
-      const auto& style = P().marks[mark.series];
-      if (c.kind == Kind::Bar) {
-        const auto path = BarPath(mark, c.orientation, style.corner_radius);
-        paint.FillPath(path, WithOpacity(style.fill, opacity), geometry_.plot);
-        paint.StrokePath(path, WithOpacity(style.stroke, opacity), geometry_.plot, style.stroke_style);
-      } else if (style.marker.visible.value_or(false) && mark.area > 0.0F) {
-        const auto path = MarkerPath(mark.point, mark.area, mark.shape);
-        paint.FillPath(path, WithOpacity(*style.marker.fill, opacity));
-        paint.StrokePath(path, WithOpacity(*style.marker.stroke, opacity), *style.marker.stroke_style);
-      }
-    }
-  }
-
   ChartSurface spec_;
   Model model_;
-  Geometry geometry_;
+  /// Owns the measured ticks and current geometry borrowed by each paint pass.
+  CartesianSurfaceLayout layout_;
   std::size_t base_mark_count_ = 0;
   std::optional<Geometry> animation_from_;
   std::optional<Geometry> animation_target_;
   std::shared_ptr<const Data> animation_data_;
-  Rect bounds_;
-  std::vector<TickLayout> x_ticks_;
-  std::vector<TickLayout> y_ticks_;
   std::vector<std::pair<std::uint64_t, std::size_t>> semantic_marks_;
   std::optional<ChartDatumIdentity> hover_;
   std::optional<ChartDatumIdentity> cursor_;
@@ -936,17 +862,255 @@ private:
 
 } // namespace
 
+TextRunMetrics MeasureChartTextRun(std::string_view text, const TextStyle& style,
+                                   const TextShapingOptions& shaping, TextMeasurer* measurer) {
+  if (measurer) return measurer->MeasureRun(text, style, shaping);
+  const float size = style.font.Size();
+  float units = 0.0F;
+  for (std::size_t i = 0; i < text.size();) {
+    const unsigned char c = static_cast<unsigned char>(text[i]);
+    if (c < 0x80) {
+      units += (c == ' ' || c == '.' || c == ',' || c == ':' || c == 'i' || c == 'l' || c == '1') ? 0.38F : 0.58F;
+      ++i;
+    } else {
+      units += 1.0F;
+      if ((c & 0xE0) == 0xC0) i += 2;
+      else if ((c & 0xF0) == 0xE0) i += 3;
+      else if ((c & 0xF8) == 0xF0) i += 4;
+      else ++i;
+    }
+  }
+  TextRunMetrics metrics;
+  metrics.advance = units * size;
+  metrics.font_metrics.ascent = size * 0.92F;
+  metrics.font_metrics.descent = size * 0.28F;
+  metrics.font_metrics.leading = size * 0.15F;
+  metrics.visual_bounds = {0.0F, -metrics.font_metrics.ascent, metrics.advance, metrics.font_metrics.LineHeight()};
+  return metrics;
+}
+
+std::shared_ptr<const Presentation> ResolvePresentation(
+    std::shared_ptr<const Config> config, const ThemeSpec& theme, const ChartTheme& charts,
+    const TextShapingOptions& shaping, std::string empty_label) {
+  auto out = std::make_shared<Presentation>();
+  out->config = std::move(config);
+  const auto& c = *out->config;
+  out->surface = theme.colors.surface;
+  out->style = ChartStyle{
+      .background = Brush(Color::Transparent()),
+      .title = TextStyle{Font::System(theme.typography.title_large), theme.colors.on_surface},
+      .axis = {.line = theme.colors.outline, .grid = theme.colors.surface_container_highest,
+               .text = TextStyle{Font::System(theme.typography.body_small), theme.colors.on_surface_variant}, .width = 1.0F},
+      .legend = {.text = TextStyle{Font::System(theme.typography.body_small), theme.colors.on_surface}, .spacing = theme.spacing.small},
+      .interaction = {.highlight = theme.colors.primary, .width = 2.0F, .hit_slop = 8.0F},
+  };
+  Merge(out->style, charts.common);
+  Merge(out->style, c.appearance);
+  Nonnegative(*out->style.axis.width);
+  Nonnegative(*out->style.legend.spacing);
+  out->title = ChartText(c.title);
+  out->x_title = ChartText(Access::Title(c.x));
+  out->y_title = ChartText(Access::Title(c.y));
+  out->shaping = shaping;
+  out->reduced_motion = theme.motion.reduced_motion;
+  out->empty_label = std::move(empty_label);
+  auto palette = charts.palette;
+  if (palette.empty()) palette = {theme.colors.primary, theme.colors.secondary, theme.colors.error,
+                                 theme.colors.on_surface_variant, theme.colors.outline};
+  for (const auto& e : c.data->entries) {
+    out->series_labels.push_back(ChartText(e.label));
+    const auto color = palette[StableHash(e.key) % palette.size()];
+    auto area_color = color;
+    area_color.alpha *= 0.28F;
+    MarkStyle style{.fill = c.kind == Kind::Area ? Brush(area_color) : Brush(color), .stroke = color};
+    style.marker.shape = static_cast<ChartMarkerShape>((StableHash(e.key) / palette.size()) % 5);
+    style.marker.visible = c.kind == Kind::Scatter;
+    style.marker.area = 36.0F;
+    style.marker.stroke_style = StrokeStyle{.width = 1.0F};
+    // Apply theme, component and keyed overrides in order; the plot and legend consume this same final style.
+    switch (c.kind) {
+      case Kind::Line: Merge(style, charts.line); break;
+      case Kind::Area: Merge(style, charts.area); break;
+      case Kind::Bar: Merge(style, charts.bar); break;
+      case Kind::Scatter: Merge(style, charts.scatter); break;
+    }
+    Merge(style, c.style);
+    if (auto found = c.series_styles.find(e.key); found != c.series_styles.end()) Merge(style, found->second);
+    // Derive unspecified marker brushes last so they follow any overridden series fill or stroke.
+    if (!style.marker.fill) style.marker.fill = c.kind == Kind::Line ? style.stroke : style.fill;
+    if (!style.marker.stroke) style.marker.stroke = style.stroke;
+    Nonnegative(*style.marker.area);
+    Nonnegative(style.corner_radius);
+    ValidateStroke(style.stroke_style);
+    ValidateStroke(*style.marker.stroke_style);
+    out->markers.push_back(style.marker);
+    out->marks.push_back(std::move(style));
+  }
+  for (const auto& category : *c.data->categories) out->categories.push_back(ChartText(category.label));
+  for (const auto& tick : Access::Ticks(c.x)) out->x_tick_labels.push_back(tick.label ? std::optional(ChartText(*tick.label)) : std::nullopt);
+  for (const auto& tick : Access::Ticks(c.y)) out->y_tick_labels.push_back(tick.label ? std::optional(ChartText(*tick.label)) : std::nullopt);
+  return out;
+}
+
+CartesianSurfaceLayout LayoutCartesianSurface(
+    const Presentation& p, const Model& model, Rect bounds,
+    TextMeasurer* measurer, std::span<const ChartDatumIdentity> pinned) {
+  CartesianSurfaceLayout out{.bounds = bounds, .exact_metrics = measurer != nullptr};
+  if (bounds.IsEmpty()) return out;
+  const auto& c = *p.config;
+  const bool horizontal = c.kind == Kind::Bar && c.orientation == ChartOrientation::Horizontal;
+  const auto& horizontal_axis = horizontal ? c.y : c.x;
+  const auto& vertical_axis = horizontal ? c.x : c.y;
+  out.x_ticks = Ticks(horizontal_axis, horizontal ? model.y : model.x, bounds.width, p, !horizontal, measurer);
+  out.y_ticks = Ticks(vertical_axis, horizontal ? model.x : model.y, bounds.height, p, horizontal, measurer);
+  float label_width = 0.0F;
+  float label_height = 0.0F;
+  for (const auto& t : out.y_ticks) label_width = std::max(label_width, t.metrics.advance);
+  for (const auto& t : out.x_ticks) label_height = std::max(label_height, t.metrics.font_metrics.LineHeight());
+  const bool vertical_labels = Access::Visible(vertical_axis) && Access::Labels(vertical_axis);
+  const bool horizontal_labels = Access::Visible(horizontal_axis) && Access::Labels(horizontal_axis);
+  // Cap label gutters relative to the available size so long labels cannot consume the entire plot.
+  float left = vertical_labels ? std::min(label_width + 10.0F, bounds.width * 0.3F) : 4.0F;
+  float bottom = horizontal_labels ? std::min(label_height + 12.0F, bounds.height * 0.25F) : 4.0F;
+  const auto& xtitle = horizontal ? p.y_title : p.x_title;
+  const auto& ytitle = horizontal ? p.x_title : p.y_title;
+  if (!xtitle.empty() && Access::Visible(horizontal_axis)) bottom += std::min(20.0F, bounds.height * 0.1F);
+  float top = !ytitle.empty() && Access::Visible(vertical_axis) ? std::min(24.0F, bounds.height * 0.15F) : 6.0F;
+  float right = 8.0F;
+  if (c.data_labels && c.data_labels->visible) {
+    const auto& label_style = c.data_labels->text.value_or(*p.style.axis.text);
+    const float dl_height = MeasureChartTextRun("0", label_style, p.shaping, measurer).font_metrics.LineHeight();
+    if (horizontal) {
+      right = std::max(right, std::min(dl_height * 3.0F, bounds.width * 0.2F));
+    } else {
+      top = std::max(top, std::min(dl_height + 6.0F, bounds.height * 0.18F));
+    }
+  }
+  out.plot = {bounds.x + left, bounds.y + top, std::max(0.0F, bounds.width - left - right),
+              std::max(0.0F, bounds.height - top - bottom)};
+  out.geometry = BuildGeometry(c, model, out.plot, p.markers, pinned);
+  float last_right = -std::numeric_limits<float>::infinity();
+  for (auto& t : out.x_ticks) {
+    t.position = out.plot.x + static_cast<float>(Fraction(t.value, horizontal ? model.y : model.x)) * out.plot.width;
+    t.show_label = horizontal_labels && t.metrics.advance <= bounds.width && t.position - t.metrics.advance / 2 >= last_right;
+    if (t.show_label) last_right = t.position + t.metrics.advance / 2 + 8.0F;
+  }
+  float last_bottom = -std::numeric_limits<float>::infinity();
+  for (auto& t : out.y_ticks) {
+    t.position = horizontal ? out.plot.y + static_cast<float>(Fraction(t.value, model.x)) * out.plot.height :
+        out.plot.y + (1.0F - static_cast<float>(Fraction(t.value, model.y))) * out.plot.height;
+  }
+  std::sort(out.y_ticks.begin(), out.y_ticks.end(), [](const auto& a, const auto& b) { return a.position < b.position; });
+  for (auto& t : out.y_ticks) {
+    const float height = t.metrics.font_metrics.LineHeight();
+    t.show_label = vertical_labels && t.metrics.advance + 8.0F <= left && t.position - height / 2 >= last_bottom;
+    if (t.show_label) last_bottom = t.position + height / 2 + 4.0F;
+  }
+  return out;
+}
+
+void PaintCartesianSurface(PaintContext& paint, const Presentation& p, const Model& model,
+                           const CartesianSurfaceLayout& layout, float opacity, TextMeasurer* measurer) {
+  const auto& c = *p.config;
+  const Rect bounds = layout.bounds;
+  const Rect plot = layout.plot;
+  if (bounds.IsEmpty()) return;
+  ClipGuard clip(paint, bounds);
+  paint.DrawRect(plot, *p.style.background);
+  const bool horizontal = c.kind == Kind::Bar && c.orientation == ChartOrientation::Horizontal;
+  const auto& xa = horizontal ? c.y : c.x;
+  const auto& ya = horizontal ? c.x : c.y;
+  const StrokeStyle stroke{.width = *p.style.axis.width};
+  for (const auto& t : layout.x_ticks) {
+    if (Access::Grid(xa)) paint.DrawLine({t.position, plot.y}, {t.position, plot.y + plot.height}, *p.style.axis.grid, stroke);
+    paint.DrawLine({t.position, plot.y + plot.height}, {t.position, plot.y + plot.height + 4.0F}, *p.style.axis.line, stroke);
+    if (t.show_label) {
+      const float x = std::clamp(t.position - t.metrics.advance / 2, bounds.x,
+                                 std::max(bounds.x, bounds.x + bounds.width - t.metrics.advance));
+      const float y = plot.y + plot.height + 7.0F;
+      const float box_w = std::min(bounds.width, std::max(t.metrics.advance + 8.0F, 24.0F));
+      const float box_x = std::clamp(t.position - box_w * 0.5F, bounds.x, std::max(bounds.x, bounds.x + bounds.width - box_w));
+      DrawAxisLabel(paint, p, t, {x, y}, layout.exact_metrics,
+                    {box_x, y - 1.0F, box_w, t.metrics.font_metrics.LineHeight() + 2.0F}, TextAlign::Center);
+    }
+  }
+  for (const auto& t : layout.y_ticks) {
+    if (Access::Grid(ya)) paint.DrawLine({plot.x, t.position}, {plot.x + plot.width, t.position}, *p.style.axis.grid, stroke);
+    paint.DrawLine({plot.x - 4.0F, t.position}, {plot.x, t.position}, *p.style.axis.line, stroke);
+    if (t.show_label) {
+      const float line_h = t.metrics.font_metrics.LineHeight();
+      DrawAxisLabel(paint, p, t, {plot.x - 8.0F - t.metrics.advance, t.position - line_h / 2},
+                    layout.exact_metrics,
+                    {bounds.x, t.position - line_h * 0.5F - 1.0F, std::max(0.0F, plot.x - bounds.x - 8.0F), line_h + 2.0F},
+                    TextAlign::Trailing);
+    }
+  }
+  if (Access::Visible(xa)) paint.DrawLine({plot.x, plot.y + plot.height}, {plot.x + plot.width, plot.y + plot.height}, *p.style.axis.line, stroke);
+  if (Access::Visible(ya)) paint.DrawLine({plot.x, plot.y}, {plot.x, plot.y + plot.height}, *p.style.axis.line, stroke);
+  if (Access::Visible(xa)) paint.DrawText({plot.x, bounds.y + bounds.height - 19.0F, plot.width, 19.0F},
+      horizontal ? p.y_title : p.x_title, *p.style.axis.text, {.shaping = p.shaping, .align = TextAlign::Center, .wrap = TextWrap::NoWrap});
+  if (Access::Visible(ya)) paint.DrawText({plot.x, bounds.y, plot.width, 20.0F}, horizontal ? p.x_title : p.y_title,
+      *p.style.axis.text, {.shaping = p.shaping, .wrap = TextWrap::NoWrap});
+  {
+    ClipGuard plot_clip(paint, plot);
+    PaintCartesianMarks(paint, p, layout.geometry, opacity);
+    if (model.count == 0) paint.DrawText(plot, p.empty_label, *p.style.axis.text,
+        {.shaping = p.shaping, .align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+  }
+  if (model.count > 0) PaintCartesianDataLabels(paint, p, layout, opacity, measurer);
+}
+
+// Use compact representative geometry without reducing resolved brushes to a single palette color.
+void PaintLegendSwatch(PaintContext& paint, Size size, Kind kind, const MarkStyle& style) {
+  const Rect bounds{2.0F, 2.0F, std::max(0.0F, size.width - 4.0F), std::max(0.0F, size.height - 4.0F)};
+  const Point center{size.width / 2.0F, size.height / 2.0F};
+  ClipGuard clip(paint, {0.0F, 0.0F, size.width, size.height});
+  if (kind == Kind::Line) {
+    Path line;
+    line.MoveTo({bounds.x, center.y}).LineTo({bounds.x + bounds.width, center.y});
+    paint.StrokePath(line, style.stroke, bounds, style.stroke_style);
+  } else if (kind == Kind::Area || kind == Kind::Bar) {
+    const auto path = Path::RoundedRect(bounds, CornerRadii{kind == Kind::Bar ? style.corner_radius : 0.0F});
+    paint.FillPath(path, style.fill, bounds);
+    if (kind == Kind::Area) {
+      Path line;
+      line.MoveTo({bounds.x, bounds.y}).LineTo({bounds.x + bounds.width, bounds.y});
+      paint.StrokePath(line, style.stroke, bounds, style.stroke_style);
+    } else {
+      paint.StrokePath(path, style.stroke, bounds, style.stroke_style);
+    }
+  }
+  if (kind != Kind::Bar && style.marker.visible.value_or(false) && style.marker.area.value_or(0.0F) > 0.0F) {
+    const auto path = MarkerPath(center, 48.0F, *style.marker.shape);
+    paint.FillPath(path, *style.marker.fill);
+    paint.StrokePath(path, *style.marker.stroke, *style.marker.stroke_style);
+  }
+}
+
 // The enclosing public Scope owns these hooks and the externally bound typed events.
-[[huxerui::composable]] View BuildChart(std::shared_ptr<const Config> config) {
+[[huxerui::composable]] View BuildChart(std::shared_ptr<const ViewConfig> config) {
   ValidateConfig(*config);
+  Require(config->accessibility.max_data_nodes >= 1 && config->accessibility.max_data_nodes <= 512,
+          "Chart accessibility node limit must be between 1 and 512");
+  Require(std::isfinite(config->animation.update.duration) && config->animation.update.duration >= 0.0,
+          "Chart animation duration must be finite and nonnegative");
   const auto presentation = UsePresentation(config);
   const auto events = UseEvents();
-  const auto popup = UsePopup();
   const auto popup_target = UseViewHandle();
+  ChartSurface chart_surface{
+      .config = config,
+      .presentation = presentation,
+      .tooltip = UseEnvironment<TooltipStyle>(),
+      .summary = UseString(config->accessibility.summary),
+      .count_label = UseString(::charts::strings::count),
+      .representative_label = UseString(::charts::strings::representative),
+      .popup = UsePopup(),
+      .popup_target = popup_target,
+  };
   // The extension emits on its mounted Canvas. Forward those bindings to the enclosing component emitter
   // so each chart's externally attached handlers receive only that chart's events.
   View surface = Canvas([](PaintContext&, Size) {})
-      .With(ChartSurface{presentation, popup, popup_target}, popup_target, Focusable(), Grow(),
+      .With(std::move(chart_surface), popup_target, Focusable(), Grow(),
             Frame{.min_width = 240.0F, .min_height = 180.0F})
       .On<ChartEvents::SelectionRequested>([events](const ChartDatumInfo& info) { events.Emit<ChartEvents::SelectionRequested>(info); })
       .On<ChartEvents::HoverChanged>([events](const std::optional<ChartDatumInfo>& info) { events.Emit<ChartEvents::HoverChanged>(info); });
@@ -956,7 +1120,7 @@ private:
       const auto& entry = config->data->entries[i];
       View label = Row {
         Canvas([style = presentation->marks[i], kind = config->kind](PaintContext& paint, Size size) {
-          PaintLegend(paint, size, kind, style);
+          PaintLegendSwatch(paint, size, kind, style);
         }).With(Frame{.width = 24.0F, .height = 16.0F}),
         Text(presentation->series_labels[i]).Style(*presentation->style.legend.text),
       }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center), Padding(4.0F),

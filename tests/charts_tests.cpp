@@ -8,6 +8,7 @@
 #include <iostream>
 #include <numbers>
 #include <stdexcept>
+#include <type_traits>
 
 using namespace huxerui;
 using namespace huxerui::charts_detail;
@@ -20,6 +21,7 @@ void Check(bool condition, const char* message) {
   ++checks;
   if (!condition) throw std::runtime_error(message);
 }
+
 template <class Function> void Reject(Function function) {
   bool rejected = false;
   try { function(); } catch (const std::invalid_argument&) { rejected = true; }
@@ -61,7 +63,7 @@ void DataTests() {
   Check(data.Series()[0].Samples().data() == hidden.Series()[0].Samples().data(), "Visibility must share immutable samples");
   Check(Access::DataOf(data)->entries[0].index == Access::DataOf(hidden)->entries[0].index, "Visibility must share the index");
   Check(data == data.WithSeriesVisible("first", true), "An unchanged visibility update must preserve identity");
-  Reject([&] { Discard(data.WithSeriesVisible("absent", true)); });
+  Reject([&] { data.WithSeriesVisible("absent", true); });
 }
 
 void GeometryTests() {
@@ -333,6 +335,7 @@ class TestResources final : public PlatformResources {
 public:
   ResourceConfiguration configuration;
   ResourceConfiguration Configuration() const override { return configuration; }
+
   std::optional<InputStream> OpenRead(std::string_view relative_path) override {
     auto input = File(CHARTS_TEST_PACKAGE_ROOT).Resolve(relative_path).OpenRead();
     if (input.Succeeded()) return std::move(input).Value();
@@ -344,24 +347,31 @@ public:
 class TestPlatform final : public UiWindow, public huxerui::Runtime {
 public:
   TestPlatform() : huxerui::Runtime([this](std::function<void()> callback) { pending_.push_back(std::move(callback)); }) {}
+
   ~TestPlatform() override { UiWindow::Retire(); huxerui::Runtime::Retire(); }
+
   void Start(const Application& app) {
     InitializeApplication(app);
     InitializeWindow(*this, app.root_factory, app.options.window);
   }
+
   void OnRuntimeStopped() override {}
   TestResources resources;
   PlatformResources* Resources() noexcept override { return &resources; }
   double now = 0;
   std::size_t measurements = 0;
   void RequestFrameAt(double) override {}
+
   double Now() const noexcept override { return now; }
+
   FontMetrics Metrics(const Font&) override { return {.ascent = 10, .descent = 3, .leading = 1}; }
+
   TextRunMetrics MeasureRun(std::string_view text, const TextStyle&, const TextShapingOptions&) override {
     ++measurements;
     return {.advance = static_cast<float>(text.size()) * 7, .visual_bounds = {0, -10, static_cast<float>(text.size()) * 7, 14},
             .font_metrics = {.ascent = 10, .descent = 3, .leading = 1}};
   }
+
   TextLayoutMetrics MeasureText(const AttributedText& text, const TextStyle&, float width,
                                 const TextLayoutOptions&) override {
     ++measurements;
@@ -977,13 +987,16 @@ void ScatterNavigationTests() {
   }
 }
 
+const StringResource library_name("charts", "strings/library_name");
+
 View TestApp() {
+  const BarChartSpec spec{.data = Categories(), .title = library_name, .legend = {.visible = false}};
   return FlatTheme {
     Row {
-      BarChart(Categories()).Title("First chart").Legend({.visible = false}).Tooltip({.enabled = false})
+      BarChart(spec).Title("First chart").Tooltip({.enabled = false})
           .On<ChartEvents::SelectionRequested>([](const ChartDatumInfo& info) { ++selected_first; last_selected = info; })
           .With(Frame{.width = 400, .height = 300}),
-      BarChart(Categories()).Title("Second chart").Legend({.visible = false}).Tooltip({.enabled = false})
+      BarChart(spec).Tooltip({.enabled = false})
           .On<ChartEvents::SelectionRequested>([](const ChartDatumInfo&) { ++selected_second; })
           .With(Frame{.width = 400, .height = 300}),
     },
@@ -998,6 +1011,12 @@ void RuntimeTests() {
   runtime.SetWindowMetrics({.viewport = {800, 320}});
   auto frame = runtime.BuildFrame().semantic_frame;
   Check(frame != nullptr, "Runtime must produce semantics");
+  const auto has_title = [&](std::string_view title) {
+    return std::any_of(frame->nodes.begin(), frame->nodes.end(),
+                       [&](const SemanticNode& node) { return node.label == title; });
+  };
+  Check(has_title("First chart") && has_title("Charts"),
+        "A fluent title override must leave the other View's resource-backed title intact");
   std::vector<SemanticNode> data_nodes;
   for (const auto& node : frame->nodes) if (node.collection_item) data_nodes.push_back(node);
   Check(data_nodes.size() == 12, "Both charts must expose their data independently");
@@ -1408,6 +1427,352 @@ void PieStyleValidationTests() {
   pie_scenario_slice.reset();
   pie_scenario_revision.reset();
 }
+
+static_assert(!std::is_constructible_v<ChartPainter, const View&>);
+static_assert(!std::is_constructible_v<ChartPainter, const LineChart&>);
+static_assert(!std::is_constructible_v<ChartPainter, const AreaChart&>);
+static_assert(!std::is_constructible_v<ChartPainter, const BarChart&>);
+static_assert(!std::is_constructible_v<ChartPainter, const ScatterChart&>);
+static_assert(!std::is_constructible_v<ChartPainter, const PieChart&>);
+
+void OffscreenPainterTests() {
+  /// Recorded drawing operations used to check offscreen output without a window.
+  struct CommandSummary {
+    /// Rectangle and path clips opened by the drawing sequence.
+    int push_clip = 0;
+    /// Clip restorations paired with the recorded pushes.
+    int pop_clip = 0;
+    /// Transforms introduced by scaling or swatch placement.
+    int push_transform = 0;
+    /// Transform restorations paired with the recorded pushes.
+    int pop_transform = 0;
+    /// Number of filled paths, excluding rectangle commands.
+    int fills = 0;
+    /// Number of outlined paths, including line chart contours.
+    int strokes = 0;
+    /// Individual line commands for axes, ticks and grids.
+    int lines = 0;
+    /// Path brushes in draw order for keyed style checks.
+    std::vector<Brush> fills_by_brush;
+    /// Plain text from both text boxes and positioned runs.
+    std::vector<std::string> texts;
+  };
+
+  auto inspect = [](const PaintSequence& seq) {
+    CommandSummary out;
+    int clip_depth = 0;
+    int transform_depth = 0;
+    for (const auto& cmd : seq.Commands()) {
+      if (std::holds_alternative<PushClipCommand>(cmd) || std::holds_alternative<PushPathClipCommand>(cmd)) {
+        ++out.push_clip;
+        ++clip_depth;
+      } else if (std::holds_alternative<PopClipCommand>(cmd)) {
+        ++out.pop_clip;
+        --clip_depth;
+        Check(clip_depth >= 0, "PopClip must never underflow clip stack");
+      } else if (std::holds_alternative<PushTransformCommand>(cmd)) {
+        ++out.push_transform;
+        ++transform_depth;
+      } else if (std::holds_alternative<PopTransformCommand>(cmd)) {
+        ++out.pop_transform;
+        --transform_depth;
+        Check(transform_depth >= 0, "PopTransform must never underflow transform stack");
+      } else if (const auto* fill = std::get_if<FillPathCommand>(&cmd)) {
+        ++out.fills;
+        out.fills_by_brush.push_back(fill->brush);
+      } else if (std::holds_alternative<StrokePathCommand>(cmd)) {
+        ++out.strokes;
+      } else if (std::holds_alternative<DrawLineCommand>(cmd)) {
+        ++out.lines;
+      } else if (const auto* text = std::get_if<DrawTextCommand>(&cmd)) {
+        out.texts.push_back(text->text.PlainText());
+      } else if (const auto* runs = std::get_if<DrawTextRunsCommand>(&cmd)) {
+        for (const auto& run : runs->runs) out.texts.push_back(run.text);
+      }
+    }
+    Check(clip_depth == 0 && out.push_clip == out.pop_clip, "Clip stack must be balanced");
+    Check(transform_depth == 0 && out.push_transform == out.pop_transform, "Transform stack must be balanced");
+    return out;
+  };
+
+  auto has_text = [](const CommandSummary& summary, std::string_view needle) {
+    return std::any_of(summary.texts.begin(), summary.texts.end(),
+                       [&](const std::string& t) { return t.find(needle) != std::string::npos; });
+  };
+
+  auto run_paint = [&](const ChartPainter& painter, Rect bounds, const ChartPaintOptions& opts = {}) {
+    PaintSequence seq;
+    PaintContext ctx(seq, {0.0F, 0.0F, 800.0F, 600.0F});
+    painter.Paint(ctx, bounds, opts);
+    ctx.Finish();
+    return inspect(seq);
+  };
+
+  const auto cat_pos = CategoryChartData({{"q1", "Q1"}, {"q2", "Q2"}, {"q3", "Q3"}}, {
+    CategorySeries("alpha", "Alpha", {{"a1", "q1", 12.0}, {"a2", "q2", 28.0}, {"a3", "q3", 19.0}}),
+    CategorySeries("beta", "Beta", {{"b1", "q1", 8.0}, {"b2", "q2", 14.0}, {"b3", "q3", 21.0}}),
+  });
+  const auto cat_signed = Categories();
+  const auto xy_data = XYChartData({
+    XYSeries("s1", "Series 1", {{"p0", 0.0, 2.0}, {"p1", 1.0, 5.0}, {"p2", 2.0, std::nullopt}, {"p3", 3.0, -1.5}, {"p4", 4.0, 6.0}}),
+    XYSeries("s2", "Series 2", {{"q0", 0.0, 1.0}, {"q1", 1.0, 3.0}, {"q2", 2.0, 2.0}, {"q3", 3.0, 4.0}, {"q4", 4.0, 2.5}}),
+  });
+  const auto xy_stackable = XYChartData({
+    XYSeries("s1", "Series 1", {{"p0", 0.0, 2.0}, {"p1", 1.0, 5.0}, {"p2", 2.0, 3.0}}),
+    XYSeries("s2", "Series 2", {{"q0", 0.0, 1.0}, {"q1", 1.0, 3.0}, {"q2", 2.0, 4.0}}),
+  });
+  const auto scatter_data = ScatterChartData({
+    ScatterSeries("obs", "Observations", {
+      {"a", -2.0, 3.0, 10.0}, {"b", 1.5, -1.0, 40.0}, {"c", 4.0, 6.0, std::nullopt},
+    }),
+  });
+  const auto pie_data = PieChartData({{"up", "Upload", 72.0}, {"down", "Download", 28.0}});
+
+  {
+    const ChartDataLabelOptions labels{
+        .visible = true,
+        .formatter = [](double) -> std::string { throw std::runtime_error("label formatting failed"); },
+    };
+    const ChartPainter bar(BarChartSpec{.data = cat_pos, .data_labels = labels});
+    const ChartPainter pie(PieChartSpec{.data = pie_data, .data_labels = labels});
+    for (const auto* painter : {&bar, &pie}) {
+      for (const float scale : {1.0F, 0.5F}) {
+        PaintSequence seq;
+        PaintContext ctx(seq, {0, 0, 800, 600});
+        ctx.PushClip({0, 0, 600, 500});
+        ctx.PushTransform({.translate_x = 50.0F});
+        bool propagated = false;
+        try {
+          painter->Paint(ctx, {0, 0, 420, 260}, {.scale = scale});
+        } catch (const std::runtime_error& error) {
+          propagated = std::string_view(error.what()) == "label formatting failed";
+        }
+        Check(propagated, "Paint must propagate the original label formatter exception");
+        // The caller translates this rectangle to x = [580, 620] and clips it at x = 600.
+        ctx.DrawRect({530, 0, 40, 40}, Color::Rgb(20, 40, 60));
+        ctx.PopTransform();
+        ctx.PopClip();
+        ctx.Finish();
+        Check(seq.Bounds().Contains({590, 20}) && !seq.Bounds().Contains({610, 20}),
+              "Drawing after a label exception must retain only the caller's clip and transform");
+      }
+    }
+  }
+
+  {
+    const auto resources = Resources::OpenPackage(File(CHARTS_TEST_PACKAGE_ROOT));
+    const ChartPainter localized(LineChartSpec{
+        .data = cat_pos,
+        .title = resources.GetString(library_name),
+        .x_axis = ChartAxis::Category().Title("Quarter"),
+    });
+    const auto result = run_paint(localized, {0, 0, 420, 260});
+    Check(has_text(result, "Charts") && has_text(result, "Quarter") && has_text(result, "Q1"),
+          "Offscreen painting must accept pre-resolved text and literal labels without a Runtime");
+
+    const ChartPainter unresolved(PieChartSpec{.data = pie_data, .title = library_name});
+    PaintSequence seq;
+    PaintContext ctx(seq, {0, 0, 420, 260});
+    bool rejected = false;
+    try {
+      unresolved.Paint(ctx, ctx.Bounds());
+    } catch (const std::logic_error&) {
+      rejected = true;
+    }
+    ctx.Finish();
+    Check(rejected && seq.Commands().empty(),
+          "An unresolved resource outside composition must fail before drawing begins");
+  }
+
+  for (const auto orientation : {ChartOrientation::Vertical, ChartOrientation::Horizontal}) {
+    for (const auto mode : {BarMode::Grouped, BarMode::Stacked, BarMode::PercentStacked}) {
+      const auto& data = mode == BarMode::PercentStacked ? cat_pos : cat_signed;
+      const ChartPainter painter(BarChartSpec{
+          .data = data,
+          .title = "Bar Title",
+          .mode = mode,
+          .orientation = orientation,
+          .legend = {.visible = true, .placement = ChartLegendPlacement::Top},
+          .data_labels = {.visible = true, .formatter = [](double v) { return "V:" + Number(v); }},
+      });
+      const auto summary = run_paint(painter, {16.0F, 16.0F, 420.0F, 260.0F});
+      Check(summary.fills > 0 && summary.lines > 0, "Offscreen BarChart must draw bars and axes");
+      Check(has_text(summary, "Bar Title"), "Offscreen BarChart must draw title");
+      Check(has_text(summary, "V:"), "Offscreen BarChart must draw formatted data labels");
+    }
+  }
+  for (const auto placement : {ChartLegendPlacement::Top, ChartLegendPlacement::Bottom,
+                               ChartLegendPlacement::Start, ChartLegendPlacement::End}) {
+    const ChartPainter painter(BarChartSpec{.data = cat_pos, .legend = {.placement = placement}});
+    const auto summary = run_paint(painter, {0.0F, 0.0F, 360.0F, 220.0F});
+    Check(has_text(summary, "Alpha") && has_text(summary, "Beta"), "Offscreen legend must draw series labels");
+  }
+
+  for (const auto interp : {ChartInterpolation::Linear, ChartInterpolation::Monotone,
+                            ChartInterpolation::StepBefore, ChartInterpolation::StepAfter}) {
+    const ChartPainter xy_line(LineChartSpec{
+        .data = xy_data,
+        .title = "XY Line",
+        .interpolation = interp,
+        .style = {.marker = {.visible = true}},
+        .data_labels = {.visible = true},
+    });
+    const auto s1 = run_paint(xy_line, {0.0F, 0.0F, 400.0F, 240.0F});
+    Check(s1.strokes > 0 && has_text(s1, "XY Line"), "Offscreen XY LineChart must paint strokes and title");
+
+    const ChartPainter cat_line(LineChartSpec{
+        .data = cat_signed, .interpolation = interp, .data_labels = {.visible = true},
+    });
+    const auto s2 = run_paint(cat_line, {0.0F, 0.0F, 400.0F, 240.0F});
+    Check(s2.strokes > 0, "Offscreen Category LineChart must paint strokes");
+  }
+
+  for (const auto mode : {AreaMode::Unstacked, AreaMode::Stacked, AreaMode::PercentStacked}) {
+    const ChartPainter xy_area(AreaChartSpec{.data = xy_stackable, .mode = mode, .data_labels = {.visible = true}});
+    const auto s1 = run_paint(xy_area, {0.0F, 0.0F, 400.0F, 240.0F});
+    Check(s1.fills > 0 && s1.strokes > 0, "Offscreen XY AreaChart must paint fills and boundary strokes");
+
+    const ChartPainter cat_area(AreaChartSpec{.data = cat_pos, .mode = mode});
+    const auto s2 = run_paint(cat_area, {0.0F, 0.0F, 400.0F, 240.0F});
+    Check(s2.fills > 0, "Offscreen Category AreaChart must paint fills");
+  }
+
+  for (const auto sampling : {ScatterSampling::Exact, ScatterSampling::Representative}) {
+    const ChartPainter scatter(ScatterChartSpec{
+        .data = scatter_data,
+        .title = "Scatter",
+        .size_scale = {.min_area = 24.0F, .max_area = 240.0F},
+        .sampling = sampling,
+        .data_labels = {.visible = true},
+    });
+    const auto summary = run_paint(scatter, {0.0F, 0.0F, 360.0F, 240.0F});
+    Check(summary.fills > 0 && has_text(summary, "Scatter"), "Offscreen ScatterChart must draw markers and title");
+  }
+
+  {
+    const ChartPainter solid(PieChartSpec{
+        .data = pie_data,
+        .title = "Traffic",
+        .slice_styles = {{"up", {.fill = Brush(Color::Rgb(40, 90, 200))}}},
+        .legend = {.visible = true, .placement = ChartLegendPlacement::End},
+        .data_labels = {.visible = true},
+    });
+    const auto s = run_paint(solid, {0.0F, 0.0F, 320.0F, 200.0F});
+    Check(s.fills >= 2 && has_text(s, "Traffic") && has_text(s, "72%") && has_text(s, "Upload 72%"),
+          "Offscreen solid PieChart must draw slices, title, data labels, and legend");
+
+    const ChartPainter donut(PieChartSpec{
+        .data = pie_data,
+        .style = {.inner_radius = 0.52F},
+        .legend = {.visible = true, .placement = ChartLegendPlacement::Bottom},
+        .data_labels = {.visible = true, .formatter = [](double v) { return Number(v) + "GB"; }},
+    });
+    const auto sd = run_paint(donut, {0.0F, 0.0F, 320.0F, 240.0F});
+    Check(sd.fills >= 2 && has_text(sd, "72GB"), "Offscreen donut PieChart must support custom data-label formatter");
+
+    const ChartPainter rounded(PieChartSpec{
+        .data = pie_data, .style = {.inner_radius = 0.62F, .rounded_caps = true},
+    });
+    const auto sr = run_paint(rounded, {0.0F, 0.0F, 200.0F, 200.0F});
+    Check(sr.strokes > 0 && has_text(sr, "72%"), "Offscreen rounded donut must paint arcs and center share");
+  }
+
+  {
+    const ChartPainter empty_bar(BarChartSpec{});
+    const auto eb = run_paint(empty_bar, {0.0F, 0.0F, 200.0F, 120.0F}, {.empty_text = "Empty!"});
+    Check(has_text(eb, "Empty!"), "Offscreen empty Cartesian chart must render custom empty_text");
+
+    const ChartPainter empty_pie(PieChartSpec{.style = {.inner_radius = 0.5F}});
+    const auto ep = run_paint(empty_pie, {0.0F, 0.0F, 120.0F, 120.0F});
+    Check(ep.fills >= 1, "Offscreen empty PieChart must render neutral placeholder");
+
+    const ChartPainter zero_pie(PieChartSpec{
+        .data = PieChartData({{"a", "A", 0.0}, {"b", "B", 0.0}}),
+        .legend = {.visible = true, .placement = ChartLegendPlacement::End},
+        .data_labels = {.visible = true},
+    });
+    const auto zp = run_paint(zero_pie, {0.0F, 0.0F, 240.0F, 140.0F});
+    Check(zp.fills >= 2 && has_text(zp, "0%"), "Offscreen all-zero PieChart must paint safely with 0% labels");
+
+    const ChartPainter single_bar(BarChartSpec{
+        .data = CategoryChartData({{"only", "Only"}}, {CategorySeries("s", "S", {{"d", "only", -42.0}})}),
+        .data_labels = {.visible = true},
+    });
+    const auto sb = run_paint(single_bar, {0.0F, 0.0F, 260.0F, 160.0F});
+    Check(sb.fills > 0, "Single negative bar must paint cleanly");
+
+    // Degenerate bounds: must be a clean no-op with zero commands.
+    for (const Rect bad : {Rect{0, 0, 0, 0}, Rect{10, 10, -20, 50}, Rect{0, 0, 100, -1},
+                           Rect{0, 0, std::numeric_limits<float>::quiet_NaN(), 50}}) {
+      const auto none = run_paint(single_bar, bad);
+      Check(none.push_clip == 0 && none.fills == 0, "Non-positive or non-finite bounds must be a no-op");
+    }
+
+    // Tiny rects: must not crash or unbalance stacks.
+    for (const Rect tiny : {Rect{0, 0, 8, 8}, Rect{0, 0, 24, 16}, Rect{0, 0, 48, 32}}) {
+      run_paint(single_bar, tiny);
+      run_paint(zero_pie, tiny);
+    }
+
+    // Scale + reuse across multiple targets (e.g. PPT thumbnail + full stage + print DPI) + outer rotation.
+    BarChartSpec spec{
+        .data = cat_pos,
+        .title = "Sales",
+        .value_axis = ChartAxis::Linear().Title("Revenue"),
+        .series_styles = {{"alpha", {.fill = Brush(Color::Rgb(190, 24, 60))}}},
+        .data_labels = {.visible = true},
+    };
+    const ChartPainter reusable(spec);
+    spec.title = "Changed";
+    spec.data = CategoryChartData{};
+    spec.series_styles.clear();
+    const auto thumb = run_paint(reusable, {10.0F, 10.0F, 120.0F, 80.0F}, {.scale = 0.25F});
+    const auto print = run_paint(reusable, {36.0F, 36.0F, 300.0F, 180.0F}, {.scale = 0.75F});
+    Check(thumb.push_transform >= 1 && thumb.push_transform == thumb.pop_transform,
+          "Scaled offscreen paint must push and balance transform");
+    Check(print.fills > 0 && has_text(print, "Sales") && has_text(print, "Revenue") && !has_text(print, "Changed"),
+          "Painting at print scale must retain the original data, title and axis snapshot");
+    Check(std::count(print.fills_by_brush.begin(), print.fills_by_brush.end(), Brush(Color::Rgb(190, 24, 60))) >= 3,
+          "Keyed series paint must survive subsequent changes to the source spec");
+
+    // Outer caller transform & clip (simulating rotated PPT stage element).
+    {
+      PaintSequence seq;
+      PaintContext ctx(seq, {0.0F, 0.0F, 800.0F, 600.0F});
+      ctx.PushClip({20.0F, 20.0F, 500.0F, 400.0F});
+      ctx.PushTransform(Transform2D{.m11 = 0.866F, .m12 = 0.5F, .m21 = -0.5F, .m22 = 0.866F,
+                                    .translate_x = 120.0F, .translate_y = 40.0F});
+      reusable.Paint(ctx, {0.0F, 0.0F, 320.0F, 200.0F}, {.scale = 0.5F});
+      ctx.PopTransform();
+      ctx.PopClip();
+      ctx.Finish();
+      const auto s = inspect(seq);
+      Check(s.push_clip >= 2 && s.push_transform >= 2, "Nested caller clip/transform must compose and balance");
+    }
+
+    // Optional TextMeasurer path without a Window/Runtime.
+    if (auto measurer = TextMeasurer::Create()) {
+      const auto measured = run_paint(reusable, {0.0F, 0.0F, 360.0F, 220.0F}, {.text_measurer = measurer.get()});
+      Check(measured.fills > 0 && has_text(measured, "Sales"),
+            "Offscreen painting with an explicit TextMeasurer must succeed");
+    }
+
+    // Invalid scale and invalid configs must be rejected cleanly without corrupting PaintContext.
+    for (const float bad_scale : {0.0F, -0.5F, std::numeric_limits<float>::quiet_NaN(),
+                                  std::numeric_limits<float>::infinity()}) {
+      PaintSequence seq;
+      PaintContext ctx(seq, {0.0F, 0.0F, 400.0F, 300.0F});
+      Reject([&] { reusable.Paint(ctx, {0.0F, 0.0F, 200.0F, 120.0F}, {.scale = bad_scale}); });
+      ctx.Finish();
+      Check(seq.Commands().empty(), "Rejected Paint() must not leave unbalanced commands");
+    }
+    Reject([&] { Discard(ChartPainter(PieChartSpec{.data = pie_data, .slice_styles = {{"missing", {}}}})); });
+    Reject([&] { Discard(ChartPainter(BarChartSpec{.data = cat_signed, .mode = BarMode::PercentStacked})); });
+    Reject([&] { Discard(ChartPainter(LineChartSpec{.data = cat_pos, .x_axis = ChartAxis::Linear()})); });
+    Reject([&] { Discard(ChartPainter(AreaChartSpec{.data = xy_data, .x_axis = ChartAxis::Category()})); });
+    Reject([&] { Discard(ChartPainter(BarChartSpec{.data = cat_pos, .series_styles = {{"missing", {}}}})); });
+  }
+}
 } // namespace
 
 int main() {
@@ -1428,6 +1793,7 @@ int main() {
     PieStyleValidationTests();
     ControlledTests();
     ScatterNavigationTests();
+    OffscreenPainterTests();
     std::cout << checks << " checks passed\n";
     return 0;
   } catch (const std::exception& error) {
