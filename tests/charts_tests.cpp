@@ -1438,7 +1438,7 @@ static_assert(!std::is_constructible_v<ChartPainter, const PieChart&>);
 void OffscreenPainterTests() {
   /// Recorded drawing operations used to check offscreen output without a window.
   struct CommandSummary {
-    /// Rectangle and path clips opened by the drawing sequence.
+    /// Rectangle and path clips recorded in the drawing.
     int push_clip = 0;
     /// Clip restorations paired with the recorded pushes.
     int pop_clip = 0;
@@ -1458,11 +1458,11 @@ void OffscreenPainterTests() {
     std::vector<std::string> texts;
   };
 
-  auto inspect = [](const PaintSequence& seq) {
+  auto inspect = [](const Drawing& drawing) {
     CommandSummary out;
     int clip_depth = 0;
     int transform_depth = 0;
-    for (const auto& cmd : seq.Commands()) {
+    for (const auto& cmd : drawing.Commands()) {
       if (std::holds_alternative<PushClipCommand>(cmd) || std::holds_alternative<PushPathClipCommand>(cmd)) {
         ++out.push_clip;
         ++clip_depth;
@@ -1501,11 +1501,11 @@ void OffscreenPainterTests() {
   };
 
   auto run_paint = [&](const ChartPainter& painter, Rect bounds, const ChartPaintOptions& opts = {}) {
-    PaintSequence seq;
-    PaintContext ctx(seq, {0.0F, 0.0F, 800.0F, 600.0F});
+    Drawing drawing;
+    PaintContext ctx(drawing, {0.0F, 0.0F, 800.0F, 600.0F});
     painter.Paint(ctx, bounds, opts);
     ctx.Finish();
-    return inspect(seq);
+    return inspect(drawing);
   };
 
   const auto cat_pos = CategoryChartData({{"q1", "Q1"}, {"q2", "Q2"}, {"q3", "Q3"}}, {
@@ -1537,8 +1537,8 @@ void OffscreenPainterTests() {
     const ChartPainter pie(PieChartSpec{.data = pie_data, .data_labels = labels});
     for (const auto* painter : {&bar, &pie}) {
       for (const float scale : {1.0F, 0.5F}) {
-        PaintSequence seq;
-        PaintContext ctx(seq, {0, 0, 800, 600});
+        Drawing drawing;
+        PaintContext ctx(drawing, {0, 0, 800, 600});
         ctx.PushClip({0, 0, 600, 500});
         ctx.PushTransform({.translate_x = 50.0F});
         bool propagated = false;
@@ -1553,7 +1553,7 @@ void OffscreenPainterTests() {
         ctx.PopTransform();
         ctx.PopClip();
         ctx.Finish();
-        Check(seq.Bounds().Contains({590, 20}) && !seq.Bounds().Contains({610, 20}),
+        Check(drawing.Bounds().Contains({590, 20}) && !drawing.Bounds().Contains({610, 20}),
               "Drawing after a label exception must retain only the caller's clip and transform");
       }
     }
@@ -1571,8 +1571,8 @@ void OffscreenPainterTests() {
           "Offscreen painting must accept pre-resolved text and literal labels without a Runtime");
 
     const ChartPainter unresolved(PieChartSpec{.data = pie_data, .title = library_name});
-    PaintSequence seq;
-    PaintContext ctx(seq, {0, 0, 420, 260});
+    Drawing drawing;
+    PaintContext ctx(drawing, {0, 0, 420, 260});
     bool rejected = false;
     try {
       unresolved.Paint(ctx, ctx.Bounds());
@@ -1580,7 +1580,7 @@ void OffscreenPainterTests() {
       rejected = true;
     }
     ctx.Finish();
-    Check(rejected && seq.Commands().empty(),
+    Check(rejected && drawing.Commands().empty(),
           "An unresolved resource outside composition must fail before drawing begins");
   }
 
@@ -1737,8 +1737,8 @@ void OffscreenPainterTests() {
 
     // Outer caller transform & clip (simulating rotated PPT stage element).
     {
-      PaintSequence seq;
-      PaintContext ctx(seq, {0.0F, 0.0F, 800.0F, 600.0F});
+      Drawing drawing;
+      PaintContext ctx(drawing, {0.0F, 0.0F, 800.0F, 600.0F});
       ctx.PushClip({20.0F, 20.0F, 500.0F, 400.0F});
       ctx.PushTransform(Transform2D{.m11 = 0.866F, .m12 = 0.5F, .m21 = -0.5F, .m22 = 0.866F,
                                     .translate_x = 120.0F, .translate_y = 40.0F});
@@ -1746,7 +1746,7 @@ void OffscreenPainterTests() {
       ctx.PopTransform();
       ctx.PopClip();
       ctx.Finish();
-      const auto s = inspect(seq);
+      const auto s = inspect(drawing);
       Check(s.push_clip >= 2 && s.push_transform >= 2, "Nested caller clip/transform must compose and balance");
     }
 
@@ -1760,11 +1760,11 @@ void OffscreenPainterTests() {
     // Invalid scale and invalid configs must be rejected cleanly without corrupting PaintContext.
     for (const float bad_scale : {0.0F, -0.5F, std::numeric_limits<float>::quiet_NaN(),
                                   std::numeric_limits<float>::infinity()}) {
-      PaintSequence seq;
-      PaintContext ctx(seq, {0.0F, 0.0F, 400.0F, 300.0F});
+      Drawing drawing;
+      PaintContext ctx(drawing, {0.0F, 0.0F, 400.0F, 300.0F});
       Reject([&] { reusable.Paint(ctx, {0.0F, 0.0F, 200.0F, 120.0F}, {.scale = bad_scale}); });
       ctx.Finish();
-      Check(seq.Commands().empty(), "Rejected Paint() must not leave unbalanced commands");
+      Check(drawing.Commands().empty(), "Rejected Paint() must not leave unbalanced commands");
     }
     Reject([&] { Discard(ChartPainter(PieChartSpec{.data = pie_data, .slice_styles = {{"missing", {}}}})); });
     Reject([&] { Discard(ChartPainter(BarChartSpec{.data = cat_signed, .mode = BarMode::PercentStacked})); });
