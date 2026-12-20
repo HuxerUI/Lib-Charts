@@ -161,6 +161,7 @@ struct ScatterDatum {
 };
 
 class WaterfallChart;
+class HistogramChart;
 class RadarChart;
 
 namespace charts_detail {
@@ -399,6 +400,55 @@ public:
   std::span<const WaterfallDatum> Data() const noexcept;
 
   bool operator==(const WaterfallChartData&) const = default;
+
+private:
+  std::shared_ptr<const charts_detail::Data> data_;
+  friend struct charts_detail::Access;
+};
+
+/// An ordered numeric interval and nonnegative weight.
+struct HistogramBin {
+  /// Stable key for selection across snapshots.
+  std::string key;
+  /// Inclusive lower edge.
+  double lower = 0.0;
+  /// Exclusive upper edge, inclusive for the final bin.
+  double upper = 0.0;
+  /// Finite nonnegative sample weight.
+  double count = 0.0;
+
+  bool operator==(const HistogramBin&) const = default;
+};
+
+/// Vertical value represented by each histogram bar.
+enum class HistogramMode {
+  /// Original bin weight.
+  Count,
+  /// Weight divided by total weight.
+  Probability,
+  /// Probability divided by interval width.
+  Density
+};
+
+/// Immutable, ordered and nonoverlapping histogram intervals.
+class HistogramChartData {
+public:
+  /// Validates the supplied keys and values and indexes them once for rendering.
+  explicit HistogramChartData(std::vector<HistogramBin> data = {});
+
+  /// Chooses a bin count using Sturges' rule and counts finite observations once.
+  static HistogramChartData FromSamples(std::span<const double> samples);
+
+  /// Creates equal-width bins spanning the observations. The requested count must be positive.
+  static HistogramChartData FromSamples(std::span<const double> samples, std::size_t bin_count);
+
+  /// Uses strictly increasing finite boundaries covering all supplied observations.
+  static HistogramChartData FromSamples(std::span<const double> samples, std::span<const double> boundaries);
+
+  /// Borrows the immutable inputs for the lifetime of this snapshot.
+  std::span<const HistogramBin> Bins() const noexcept;
+
+  bool operator==(const HistogramChartData&) const = default;
 
 private:
   std::shared_ptr<const charts_detail::Data> data_;
@@ -853,9 +903,21 @@ struct ChartWaterfallValue {
   bool operator==(const ChartWaterfallValue&) const = default;
 };
 
+/// Original histogram data associated with an actionable mark.
+struct ChartHistogramValue {
+  /// Inclusive lower edge.
+  double lower = 0;
+  /// Upper edge, inclusive only for the last bin.
+  double upper = 0;
+  /// Original count before normalization.
+  double count = 0;
+
+  bool operator==(const ChartHistogramValue&) const = default;
+};
+
 /// Discriminated original value payload shared by selection, hover, tooltips and accessibility.
 /// Its alternative follows the source snapshot type, not the chart component displaying that snapshot.
-using ChartDatumValue = std::variant<ChartXYValue, ChartCategoryValue, ChartScatterValue, ChartSliceValue, ChartWaterfallValue>;
+using ChartDatumValue = std::variant<ChartXYValue, ChartCategoryValue, ChartScatterValue, ChartSliceValue, ChartWaterfallValue, ChartHistogramValue>;
 
 /// Owns the stable identity and original data of one currently actionable chart datum.
 ///
@@ -1414,6 +1476,28 @@ struct WaterfallChartSpec {
   std::vector<ChartOverlay> overlays;
 };
 
+/// Variable-width bars with either absolute or normalized heights.
+struct HistogramChartSpec {
+  /// Precomputed bins.
+  HistogramChartData data{};
+  /// Optional heading.
+  StringVariant title;
+  /// Horizontal axis in sample units.
+  ChartAxis x_axis = ChartAxis::Linear();
+  /// Vertical amount scale.
+  ChartAxis y_axis = ChartAxis::Linear().IncludeZero();
+  /// Interpretation of displayed heights.
+  HistogramMode mode = HistogramMode::Count;
+  /// Common background and axes.
+  ChartStyle appearance;
+  /// Adjacent bars use square corners by default.
+  BarChartStyle style;
+  /// Labels for bin amounts.
+  ChartDataLabelOptions data_labels;
+  /// Reference lines or bands on the sample and amount axes.
+  std::vector<ChartOverlay> overlays;
+};
+
 /// Supplies the drawing environment for one ChartPainter::Paint() call.
 /// The painter borrows the optional text measurer only for the duration of the call.
 struct ChartPaintOptions {
@@ -1466,7 +1550,7 @@ public:
   /// @param value Visibility, interaction and placement policy; replaces the previous legend options.
   /// @return The updated chart declaration.
   /// @see ChartLegendOptions, ChartEvents::SeriesVisibilityRequested
-  Derived Legend(ChartLegendOptions value) && requires (!std::is_same_v<Derived, WaterfallChart>);
+  Derived Legend(ChartLegendOptions value) && requires (!std::is_same_v<Derived, WaterfallChart> && !std::is_same_v<Derived, HistogramChart>);
 
   /// Configures anchored informational content for hover and cursor interaction.
   /// @param value Enablement and optional custom factory; an empty factory uses the standard tooltip.
@@ -1847,6 +1931,28 @@ public:
   WaterfallChart Style(WaterfallChartStyle value) &&;
 };
 
+/// Displays numeric bins with their actual interval widths.
+class HistogramChart final : public charts_detail::ChartComponent<HistogramChart> {
+public:
+  /// Creates a View with default options for this immutable snapshot.
+  explicit HistogramChart(HistogramChartData data);
+
+  /// Shares the static drawing configuration used by ChartPainter.
+  explicit HistogramChart(HistogramChartSpec spec);
+
+  /// Sets the sample axis.
+  HistogramChart XAxis(ChartAxis value) &&;
+
+  /// Sets the amount axis.
+  HistogramChart YAxis(ChartAxis value) &&;
+
+  /// Selects count, probability or density.
+  HistogramChart Mode(HistogramMode value) &&;
+
+  /// Overrides bar appearance.
+  HistogramChart Style(BarChartStyle value) &&;
+};
+
 /// Displays nonnegative values as proportional circular slices.
 ///
 /// Slice colors use the chart palette selected by stable datum key. SliceStyle() overrides the paint for
@@ -2029,6 +2135,9 @@ public:
 
   /// Captures a validated snapshot for offscreen waterfall drawing.
   explicit ChartPainter(WaterfallChartSpec spec);
+
+  /// Captures a validated snapshot for offscreen histogram drawing.
+  explicit ChartPainter(HistogramChartSpec spec);
 
   /// Creates a reusable pie or donut chart painter.
   /// @param spec Data and visual options captured by value for subsequent Paint() calls.

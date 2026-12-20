@@ -440,7 +440,7 @@ void ValidateConfig(const Config& c) {
 
 // Only data-space changes invalidate domains and stacks. Sampling, orientation and styling belong to later stages.
 bool SameModel(const Config& a, const Config& b) {
-  return a.data == b.data && a.radar == b.radar && a.overlays == b.overlays && a.series == b.series && a.secondary.has_value() == b.secondary.has_value() &&
+  return a.data == b.data && a.histogram == b.histogram && a.radar == b.radar && a.overlays == b.overlays && a.series == b.series && a.secondary.has_value() == b.secondary.has_value() &&
          (!a.secondary || Access::SameScale(*a.secondary, *b.secondary)) && a.kind == b.kind && a.area_mode == b.area_mode && a.bar_mode == b.bar_mode &&
          a.baseline == b.baseline && Access::SameScale(a.x, b.x) && Access::SameScale(a.y, b.y);
 }
@@ -571,6 +571,16 @@ static Model SeriesModel(const Config& c) {
           p.upper = sum;
         }
       }
+      if (c.histogram) {
+        const auto& bin = c.data->bins[i];
+        Include(ScaleValue(c.x, bin.lower), xmin, xmax);
+        Include(ScaleValue(c.x, bin.upper), xmin, xmax);
+        if (*c.histogram != HistogramMode::Count) {
+          p.upper = c.data->total_weight > 0 ? bin.count / c.data->total_weight : 0.0;
+          if (*c.histogram == HistogramMode::Density) p.upper /= bin.upper - bin.lower;
+          Require(std::isfinite(p.upper), "Histogram density overflow");
+        }
+      }
       if (c.waterfall) {
         const auto& balance = c.data->balances[i];
         p.lower = balance.start;
@@ -646,6 +656,14 @@ std::optional<Mark> ProjectMark(const Config& c, const Model& model, Rect plot, 
                                            static_cast<double>(c.size_scale.max_area), t));
   }
   mark.bounds = MarkerBounds(mark.point, mark.area, mark.shape);
+  if (c.histogram) {
+    const auto& bin = c.data->bins[p.index];
+    const auto left = Coordinate(ScaleValue(c.x, bin.lower), model.x, plot.x, plot.width, Access::Reversed(c.x));
+    const auto right = Coordinate(ScaleValue(c.x, bin.upper), model.x, plot.x, plot.width, Access::Reversed(c.x));
+    mark.bounds = {std::min(left, right), std::min(y, base), std::abs(right - left), std::abs(y - base)};
+    mark.point.x = mark.baseline.x = (left + right) / 2;
+    return mark.bounds.Intersects(plot) ? std::optional(mark) : std::nullopt;
+  }
   if (kind == Kind::Bar) {
     // Group slots belong to visible series, so an absent datum leaves its slot empty without shifting peers.
     const bool horizontal = c.orientation == ChartOrientation::Horizontal;

@@ -170,6 +170,7 @@ std::string FormatDataLabel(const Config& c, const Mark& mark) {
   if (options.formatter) return options.formatter(raw);
   if (info.normalized_value && options.value != ChartLabelValue::Raw)
     return Number(*info.normalized_value * 100.0) + "%";
+  if (c.histogram) return Format(c.y, mark.source.y);
   return Format(ValueAxis(c, mark.series), raw);
 }
 
@@ -822,6 +823,10 @@ private:
       } else if constexpr (std::is_same_v<std::decay_t<decltype(value)>, ChartWaterfallValue>) {
         context.position_text = P().categories[info.datum_index];
         context.value_text = Format(C().y, value.value) + " (" + Format(C().y, value.start) + " to " + Format(C().y, value.end) + ")";
+      } else if constexpr (std::is_same_v<std::decay_t<decltype(value)>, ChartHistogramValue>) {
+        context.position_text = "[" + Format(C().x, value.lower) + ", " + Format(C().x, value.upper) +
+            (info.datum_index + 1 == C().data->bins.size() ? "]" : ")");
+        context.value_text = Format(C().y, model_.series[0][info.datum_index].upper);
       } else if constexpr (requires { value.x; }) {
         context.position_text = Format(C().x, value.x);
         context.value_text = Format(ValueAxis(C(), info.series_index), value.y);
@@ -994,6 +999,7 @@ std::shared_ptr<const Presentation> ResolvePresentation(
     const auto kind = SeriesAt(c, out->marks.size()).kind;
     MarkStyle style{.fill = kind == Kind::Area || c.radar ? Brush(area_color) : Brush(color), .stroke = color};
     style.marker.shape = static_cast<ChartMarkerShape>((StableHash(e.key) / palette.size()) % 5);
+    if (c.histogram) style.corner_radius = 0.0F;
     style.marker.visible = kind == Kind::Scatter || c.radar.has_value();
     style.marker.area = 36.0F;
     style.marker.stroke_style = StrokeStyle{.width = 1.0F};

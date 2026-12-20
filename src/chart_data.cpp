@@ -93,6 +93,12 @@ ChartDatumInfo DatumInfo(const Data& data, const Mark& mark) {
   const auto& sample = entry.index->samples.at(mark.sample);
   ChartDatumInfo result{.identity = {entry.key, {}}, .series_index = mark.series,
                        .datum_index = sample.original_index, .normalized_value = mark.normalized};
+  if (!data.bins.empty()) {
+    const auto& bin = data.bins[sample.original_index];
+    result.identity.datum_key = bin.key;
+    result.value = ChartHistogramValue{bin.lower, bin.upper, bin.count};
+    return result;
+  }
   if (!data.steps.empty()) {
     result.identity.datum_key = data.steps[sample.original_index].key;
     result.value = data.balances[sample.original_index];

@@ -251,6 +251,9 @@ ChartPainter::ChartPainter(RadarChartSpec spec)
 ChartPainter::ChartPainter(WaterfallChartSpec spec)
     : impl_(std::make_shared<const Impl>(charts_detail::MakeConfig(std::move(spec)))) {}
 
+ChartPainter::ChartPainter(HistogramChartSpec spec)
+    : impl_(std::make_shared<const Impl>(charts_detail::MakeConfig(std::move(spec)))) {}
+
 ChartPainter::ChartPainter(PieChartSpec spec)
     : impl_(std::make_shared<const Impl>(charts_detail::SectorSpec{std::move(spec)})) {}
 

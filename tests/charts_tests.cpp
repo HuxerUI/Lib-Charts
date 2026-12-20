@@ -158,6 +158,22 @@ void WaterfallTests() {
   Reject([] { WaterfallChartData({{"a", "A", WaterfallStepKind::Total, 2}}); });
 }
 
+void HistogramTests() {
+  const double samples[] = {0, 0.5, 1, 3, 4};
+  const double edges[] = {0, 1, 4};
+  const auto data = HistogramChartData::FromSamples(samples, edges);
+  Check(data.Bins()[0].count == 2 && data.Bins()[1].count == 3, "Half-open bins include the final upper edge");
+  auto c = MakeConfig(HistogramChartSpec{.data = data, .mode = HistogramMode::Density});
+  const auto model = BuildModel(c);
+  Check(std::abs(model.series[0][0].upper + 3 * model.series[0][1].upper - 1) < 1e-8, "Density integrates to one");
+  const auto g = BuildGeometry(c, model, {0, 0, 400, 240}, {ChartMarkerStyle{}});
+  Check(g.marks[0].bounds.width == 100 && g.marks[1].bounds.width == 300, "Numeric interval widths");
+  Check(std::get<ChartHistogramValue>(DatumInfo(*c.data, g.marks.back()).value).count == 3, "Unscaled count in events");
+  Check(HistogramChartData::FromSamples(samples).Bins().size() == 4, "Automatic bin count");
+  Reject([&] { Discard(HistogramChartData::FromSamples(samples, 0)); });
+  Reject([] { HistogramChartData({{"a", 0, 3}, {"b", 2, 4}}); });
+}
+
 void DataTests() {
   Reject([] { XYChartData({XYSeries("s", "S", {{"a", 1, 2}, {"b", 1, 3}})}); });
   Reject([] { XYChartData({XYSeries("s", "S", {{"a", 0, 2}, {"a", 1, 3}})}); });
@@ -1897,6 +1913,7 @@ int main() {
     PolarTests();
     RadarTests();
     WaterfallTests();
+    HistogramTests();
     DataTests();
     GeometryTests();
     ProjectionTests();

@@ -39,6 +39,7 @@ export namespace huxerui {
     using huxerui::ChartDatumInfo;
     using huxerui::ChartDatumValue;
     using huxerui::ChartEvents;
+    using huxerui::ChartHistogramValue;
     using huxerui::ChartInteractionStyle;
     using huxerui::ChartInterpolation;
     using huxerui::ChartLabelPosition;
@@ -76,6 +77,11 @@ export namespace huxerui {
     using huxerui::ComboChart;
     using huxerui::ComboChartSpec;
     using huxerui::ComboSeriesOptions;
+    using huxerui::HistogramBin;
+    using huxerui::HistogramChart;
+    using huxerui::HistogramChartData;
+    using huxerui::HistogramChartSpec;
+    using huxerui::HistogramMode;
     using huxerui::LineChart;
     using huxerui::LineChartSpec;
     using huxerui::LineChartStyle;

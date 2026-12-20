@@ -116,6 +116,22 @@ Config MakeConfig(WaterfallChartSpec&& spec) {
   return c;
 }
 
+Config MakeConfig(HistogramChartSpec&& spec) {
+  Config c;
+  c.kind = Kind::Bar;
+  c.data = Access::DataOf(spec.data);
+  c.x = std::move(spec.x_axis);
+  c.y = std::move(spec.y_axis);
+  c.title = std::move(spec.title);
+  c.appearance = std::move(spec.appearance);
+  c.histogram = spec.mode;
+  c.style = std::move(spec.style);
+  c.legend.visible = false;
+  c.overlays = std::move(spec.overlays);
+  if (spec.data_labels.visible) c.data_labels = std::make_shared<const ChartDataLabelOptions>(std::move(spec.data_labels));
+  return c;
+}
+
 Config MakeConfig(LineChartSpec&& spec) {
   return CurveConfig(Kind::Line, spec);
 }
@@ -170,7 +186,7 @@ template <class D> D ChartComponent<D>::Appearance(ChartStyle value) && {
   return Change([&](Config& c) { c.appearance = std::move(value); });
 }
 
-template <class D> D ChartComponent<D>::Legend(ChartLegendOptions value) && requires (!std::is_same_v<D, WaterfallChart>) {
+template <class D> D ChartComponent<D>::Legend(ChartLegendOptions value) && requires (!std::is_same_v<D, WaterfallChart> && !std::is_same_v<D, HistogramChart>) {
   return Change([&](Config& c) { c.legend = value; });
 }
 
@@ -197,6 +213,7 @@ template <class D> D ChartComponent<D>::Overlay(ChartOverlay value) && requires 
 template class ChartComponent<ComboChart>;
 template class ChartComponent<RadarChart>;
 template class ChartComponent<WaterfallChart>;
+template class ChartComponent<HistogramChart>;
 template class ChartComponent<LineChart>;
 template class ChartComponent<AreaChart>;
 template class ChartComponent<BarChart>;
@@ -434,6 +451,27 @@ WaterfallChart WaterfallChart::Connectors(bool value) && {
 
 WaterfallChart WaterfallChart::Style(WaterfallChartStyle value) && {
   return Change([&](Config& c) { c.waterfall = std::move(value); });
+}
+
+HistogramChart::HistogramChart(HistogramChartData data) : HistogramChart(HistogramChartSpec{.data = std::move(data)}) {}
+
+HistogramChart::HistogramChart(HistogramChartSpec spec)
+    : ChartComponent(std::make_shared<ViewConfig>(MakeConfig(std::move(spec)))) {}
+
+HistogramChart HistogramChart::XAxis(ChartAxis value) && {
+  return Change([&](Config& c) { c.x = std::move(value); });
+}
+
+HistogramChart HistogramChart::YAxis(ChartAxis value) && {
+  return Change([&](Config& c) { c.y = std::move(value); });
+}
+
+HistogramChart HistogramChart::Mode(HistogramMode value) && {
+  return Change([&](Config& c) { c.histogram = value; });
+}
+
+HistogramChart HistogramChart::Style(BarChartStyle value) && {
+  return Change([&](Config& c) { c.style = std::move(value); });
 }
 
 PieChart::PieChart(PieChartData data) : PieChart(PieChartSpec{.data = std::move(data)}) {}

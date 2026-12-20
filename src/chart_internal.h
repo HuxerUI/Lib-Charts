@@ -29,6 +29,9 @@ struct Entry {
   std::shared_ptr<const SampleIndex> index;
 };
 struct Data {
+  /// Original weighted intervals and their total, computed once.
+  std::vector<HistogramBin> bins;
+  double total_weight = 0.0;
   /// Input steps and their cached geometry endpoints in source order.
   std::vector<WaterfallDatum> steps;
   std::vector<ChartWaterfallValue> balances;
@@ -136,6 +139,8 @@ struct RadarOptions {
 
 /// Common Cartesian drawing inputs after axis inference and chart-specific defaults.
 struct Config {
+  /// Present for bars spanning numeric intervals.
+  std::optional<HistogramMode> histogram;
   /// Waterfall overrides and connection policy, present only for cumulative plots.
   std::optional<WaterfallChartStyle> waterfall;
   bool connectors = true;
@@ -195,6 +200,8 @@ Config MakeConfig(ComboChartSpec&& spec);
 Config MakeConfig(RadarChartSpec&& spec);
 
 Config MakeConfig(WaterfallChartSpec&& spec);
+
+Config MakeConfig(HistogramChartSpec&& spec);
 
 Config MakeConfig(LineChartSpec&& spec);
 
