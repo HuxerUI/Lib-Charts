@@ -2,7 +2,28 @@
 
 Charts for HuxerUI applications, with tooltips, interactive legends, selection, keyboard navigation and accessibility support. Customize axes, colors and styles to match your app, with support for localized labels and animated data updates.
 
+[Installation](#installation) · [Quick start](#quick-start) · [Offscreen rendering](#offscreen-rendering) · [Examples](#examples-and-documentation)
+
 ## Supported charts
+
+| Line | Area | Bar |
+| :---: | :---: | :---: |
+| [![North and South trends as two lines](docs/line.png)](docs/line.png) | [![North and South values as stacked areas](docs/area.png)](docs/area.png) | [![Monthly sales grouped by region](docs/bar.png)](docs/bar.png) |
+
+| Combo | Waterfall | Histogram |
+| :---: | :---: | :---: |
+| [![Quarterly revenue bars with a margin line on a separate percentage scale](docs/combo.png)](docs/combo.png) | [![Sales, costs and tax bring the opening balance of 84 to 104](docs/waterfall.png)](docs/waterfall.png) | [![Response times grouped into six-millisecond bins](docs/histogram.png)](docs/histogram.png) |
+
+| Scatter | Heatmap | Radar |
+| :---: | :---: | :---: |
+| [![Observations plotted as bubbles of varying sizes](docs/scatter.png)](docs/scatter.png) | [![Activity by weekday and time of day](docs/heatmap.png)](docs/heatmap.png) | [![Current and previous scores across five dimensions](docs/radar.png)](docs/radar.png) |
+
+| Polar area | Pie | Rounded donut |
+| :---: | :---: | :---: |
+| [![Six equal-angle sectors with areas proportional to channel traffic](docs/polar-area.png)](docs/polar-area.png) | [![Traffic split across website, retail, search and social channels](docs/pie.png)](docs/pie.png) | [![Rounded donut showing a 72% upload share](docs/donut.png)](docs/donut.png) |
+
+<details>
+<summary>Component names and features</summary>
 
 | Component | Features |
 | --- | --- |
@@ -18,22 +39,26 @@ Charts for HuxerUI applications, with tooltips, interactive legends, selection, 
 | `PolarAreaChart` | Equal angles with area- or radius-proportional sectors |
 | `RadarChart` | Multiple series on shared spokes with circular or polygonal grids |
 
+</details>
+
 ## Installation
 
-Use an installed HuxerUI SDK and a C++20-capable compiler. In a HuxerUI CLI-created app, add this after your application target in `CMakeLists.txt`:
+Use an installed HuxerUI SDK and a C++20-capable compiler. In your app's
+`CMakeLists.txt`, add the following after `huxerui_add_app(...)` and replace
+`my_app` with your application target.
 
 ```cmake
 huxerui_use_library(my_app
     TARGET HuxerUI::Charts
-    PATH "${CMAKE_CURRENT_SOURCE_DIR}/libraries/Lib-Charts"
+    URL "https://github.com/HuxerUI/Lib-Charts.git"
+    COMMIT "b02ba67c776a974bc0e7637ac7e83b1022f3b512"
 )
 ```
 
-Replace `my_app` with the target in your `huxerui_add_app(...)` call and point `PATH`
-at this checkout. For a published revision, replace `PATH` with
-`URL "https://github.com/HuxerUI/Lib-Charts.git"` and `COMMIT "<full commit SHA>"`.
-Use a revision containing the features you need. The C++ module entry point is
-`import huxerui.charts;` for projects configured to use modules.
+The pinned commit includes all the charts shown above. To use a tagged release,
+replace `COMMIT` and its value with `TAG "<release-tag>"`.
+
+For projects configured to use C++ modules, use `import huxerui.charts;`.
 
 ## Quick start
 
