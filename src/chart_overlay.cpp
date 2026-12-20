@@ -90,6 +90,7 @@ void BuildOverlays(const Config& c, Model& model) {
           ScaleValue(axis, overlay.value);
         }
       } else {
+        Require(!c.waterfall, "Waterfalls support reference lines and bands only");
         const auto i = SeriesIndex(c, overlay.series_key);
         const auto& entry = c.data->entries[i];
         if constexpr (requires { overlay.window; }) {

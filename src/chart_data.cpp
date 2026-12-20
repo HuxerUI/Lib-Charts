@@ -93,7 +93,10 @@ ChartDatumInfo DatumInfo(const Data& data, const Mark& mark) {
   const auto& sample = entry.index->samples.at(mark.sample);
   ChartDatumInfo result{.identity = {entry.key, {}}, .series_index = mark.series,
                        .datum_index = sample.original_index, .normalized_value = mark.normalized};
-  if (data.kind == DataKind::XY) {
+  if (!data.steps.empty()) {
+    result.identity.datum_key = data.steps[sample.original_index].key;
+    result.value = data.balances[sample.original_index];
+  } else if (data.kind == DataKind::XY) {
     const auto& datum = data.xy[mark.series].Samples()[sample.original_index];
     result.identity.datum_key = datum.key;
     result.value = ChartXYValue{datum.x, *datum.y};
@@ -112,6 +115,35 @@ ChartDatumInfo DatumInfo(const Data& data, const Mark& mark) {
 } // namespace huxerui::charts_detail
 
 namespace huxerui {
+
+WaterfallChartData::WaterfallChartData(std::vector<WaterfallDatum> steps) {
+  using namespace charts_detail;
+  auto data = std::make_shared<charts_detail::Data>();
+  data->kind = DataKind::Category;
+  auto categories = std::make_shared<std::vector<ChartCategory>>();
+  auto index = std::make_shared<SampleIndex>();
+  double balance = 0, stage = 0;
+  for (const auto& step : steps) {
+    const auto i = index->samples.size();
+    Require(!step.key.empty() && index->by_key.emplace(step.key, i).second, "Waterfall keys must be unique and nonempty");
+    const bool change = step.kind == WaterfallStepKind::Change;
+    Require(std::isfinite(step.value) && (change || step.value == 0), "Invalid waterfall amount");
+    const double start = change ? balance : step.kind == WaterfallStepKind::Subtotal ? stage : 0;
+    if (change) balance += step.value;
+    else stage = balance;
+    const double amount = change ? step.value : balance - start;
+    Require(std::isfinite(balance) && std::isfinite(amount), "Waterfall balance overflow");
+    categories->push_back({step.key, step.label});
+    index->samples.push_back({.x = static_cast<double>(i), .y = amount, .original_index = i});
+    data->balances.push_back({step.kind, amount, start, balance});
+  }
+  data->steps = std::move(steps);
+  data->categories = categories;
+  data->entries.push_back({"", {}, true, index});
+  data_ = std::move(data);
+}
+
+std::span<const WaterfallDatum> WaterfallChartData::Data() const noexcept { return data_->steps; }
 
 XYChartData::XYChartData(std::vector<XYSeries> series) {
   auto data = std::make_shared<charts_detail::Data>();

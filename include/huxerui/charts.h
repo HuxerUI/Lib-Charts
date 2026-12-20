@@ -160,6 +160,7 @@ struct ScatterDatum {
   bool operator==(const ScatterDatum&) const = default;
 };
 
+class WaterfallChart;
 class RadarChart;
 
 namespace charts_detail {
@@ -362,6 +363,46 @@ public:
   bool operator==(const PieChartData&) const = default;
 private:
   std::shared_ptr<const std::vector<PieDatum>> data_;
+};
+
+/// Meaning of a waterfall step relative to the preceding observations.
+enum class WaterfallStepKind {
+  /// Add the signed amount to the running balance.
+  Change,
+  /// Show the change since the previous subtotal or total and start a new stage.
+  Subtotal,
+  /// Show the entire balance from zero, keeping the cumulative amount for later changes.
+  Total
+};
+
+/// One ordered step in a waterfall.
+struct WaterfallDatum {
+  /// Stable unique step key.
+  std::string key;
+  /// Category label.
+  StringVariant label;
+  /// Determines whether to apply a change or compute a summary.
+  WaterfallStepKind kind = WaterfallStepKind::Change;
+  /// Signed finite amount. Computed summaries require zero.
+  double value = 0.0;
+
+  bool operator==(const WaterfallDatum&) const = default;
+};
+
+/// Immutable ordered changes with precomputed cumulative and stage balances.
+class WaterfallChartData {
+public:
+  /// Validates the supplied keys and values and indexes them once for rendering.
+  explicit WaterfallChartData(std::vector<WaterfallDatum> data = {});
+
+  /// Borrows the immutable inputs for the lifetime of this snapshot.
+  std::span<const WaterfallDatum> Data() const noexcept;
+
+  bool operator==(const WaterfallChartData&) const = default;
+
+private:
+  std::shared_ptr<const charts_detail::Data> data_;
+  friend struct charts_detail::Access;
 };
 
 /// Describes a finite numeric interval. Explicit axis/size domains require min < max.
@@ -693,6 +734,22 @@ struct PolarAreaChartStyle {
   bool operator==(const PolarAreaChartStyle&) const = default;
 };
 
+/// Paint applied by waterfall step type.
+struct WaterfallChartStyle {
+  /// Positive and zero changes.
+  BarChartStyle increase;
+  /// Negative changes.
+  BarChartStyle decrease;
+  /// Computed stage and overall totals.
+  BarChartStyle total;
+  /// Connector brush between neighboring balances.
+  std::optional<Brush> connector;
+  /// Connector width and dash pattern.
+  std::optional<StrokeStyle> connector_style;
+
+  bool operator==(const WaterfallChartStyle&) const = default;
+};
+
 /// Supplies optional chart-specific overrides through the SDK's typed Environment.
 ///
 /// This value does not establish a new complete visual theme. Within an existing SDK theme, resolution follows
@@ -727,6 +784,8 @@ struct ChartTheme {
   RadarChartStyle radar;
   /// Theme defaults for equal-angle sectors.
   PolarAreaChartStyle polar_area;
+  /// Default paint for cumulative changes and connectors.
+  WaterfallChartStyle waterfall;
   /// Supplies the fallback value required by the SDK typed Environment contract.
   /// @return An empty override set that leaves chart defaults derived from the surrounding SDK theme.
   static ChartTheme Default() { return {}; }
@@ -780,9 +839,23 @@ struct ChartSliceValue {
   bool operator==(const ChartSliceValue&) const = default;
 };
 
+/// Original waterfall data associated with an actionable mark.
+struct ChartWaterfallValue {
+  /// Original step kind.
+  WaterfallStepKind kind = WaterfallStepKind::Change;
+  /// Applied change or computed summary amount.
+  double value = 0;
+  /// First endpoint of the displayed bar.
+  double start = 0;
+  /// Running balance at the second endpoint.
+  double end = 0;
+
+  bool operator==(const ChartWaterfallValue&) const = default;
+};
+
 /// Discriminated original value payload shared by selection, hover, tooltips and accessibility.
 /// Its alternative follows the source snapshot type, not the chart component displaying that snapshot.
-using ChartDatumValue = std::variant<ChartXYValue, ChartCategoryValue, ChartScatterValue, ChartSliceValue>;
+using ChartDatumValue = std::variant<ChartXYValue, ChartCategoryValue, ChartScatterValue, ChartSliceValue, ChartWaterfallValue>;
 
 /// Owns the stable identity and original data of one currently actionable chart datum.
 ///
@@ -1317,6 +1390,30 @@ struct PolarAreaChartSpec {
   ChartDataLabelOptions data_labels;
 };
 
+/// Signed floating bars with computed subtotals and optional balance connectors.
+struct WaterfallChartSpec {
+  /// Ordered steps and precomputed balances.
+  WaterfallChartData data{};
+  /// Optional heading.
+  StringVariant title;
+  /// Step label axis.
+  ChartAxis category_axis = ChartAxis::Category();
+  /// Running balance scale.
+  ChartAxis value_axis = ChartAxis::Linear().IncludeZero();
+  /// Direction in which amounts extend.
+  ChartOrientation orientation = ChartOrientation::Vertical;
+  /// Connect the end of each bar to the next step.
+  bool connectors = true;
+  /// Common chart appearance.
+  ChartStyle appearance;
+  /// Independent paint for changes and totals.
+  WaterfallChartStyle style;
+  /// Change or summary amounts shown on each step.
+  ChartDataLabelOptions data_labels;
+  /// Reference lines and ranges on the value scale.
+  std::vector<ChartOverlay> overlays;
+};
+
 /// Supplies the drawing environment for one ChartPainter::Paint() call.
 /// The painter borrows the optional text measurer only for the duration of the call.
 struct ChartPaintOptions {
@@ -1369,7 +1466,7 @@ public:
   /// @param value Visibility, interaction and placement policy; replaces the previous legend options.
   /// @return The updated chart declaration.
   /// @see ChartLegendOptions, ChartEvents::SeriesVisibilityRequested
-  Derived Legend(ChartLegendOptions value) &&;
+  Derived Legend(ChartLegendOptions value) && requires (!std::is_same_v<Derived, WaterfallChart>);
 
   /// Configures anchored informational content for hover and cursor interaction.
   /// @param value Enablement and optional custom factory; an empty factory uses the standard tooltip.
@@ -1725,6 +1822,31 @@ public:
   RadarChart SeriesStyle(std::string key, RadarChartStyle value) &&;
 };
 
+/// Displays changes in a running balance with optional connectors.
+class WaterfallChart final : public charts_detail::ChartComponent<WaterfallChart> {
+public:
+  /// Creates a View with default options for this immutable snapshot.
+  explicit WaterfallChart(WaterfallChartData data);
+
+  /// Shares the static drawing configuration used by ChartPainter.
+  explicit WaterfallChart(WaterfallChartSpec spec);
+
+  /// Configures the ordered steps.
+  WaterfallChart CategoryAxis(ChartAxis value) &&;
+
+  /// Configures the running balance scale.
+  WaterfallChart ValueAxis(ChartAxis value) &&;
+
+  /// Sets the direction of the amount axis.
+  WaterfallChart Orientation(ChartOrientation value) &&;
+
+  /// Shows or hides the balance connectors.
+  WaterfallChart Connectors(bool value) &&;
+
+  /// Overrides change, total and connector paint.
+  WaterfallChart Style(WaterfallChartStyle value) &&;
+};
+
 /// Displays nonnegative values as proportional circular slices.
 ///
 /// Slice colors use the chart palette selected by stable datum key. SliceStyle() overrides the paint for
@@ -1904,6 +2026,9 @@ public:
 
   /// Captures a validated snapshot for offscreen radar drawing.
   explicit ChartPainter(RadarChartSpec spec);
+
+  /// Captures a validated snapshot for offscreen waterfall drawing.
+  explicit ChartPainter(WaterfallChartSpec spec);
 
   /// Creates a reusable pie or donut chart painter.
   /// @param spec Data and visual options captured by value for subsequent Paint() calls.

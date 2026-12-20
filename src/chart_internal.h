@@ -29,6 +29,9 @@ struct Entry {
   std::shared_ptr<const SampleIndex> index;
 };
 struct Data {
+  /// Input steps and their cached geometry endpoints in source order.
+  std::vector<WaterfallDatum> steps;
+  std::vector<ChartWaterfallValue> balances;
   DataKind kind = DataKind::XY;
   std::vector<XYSeries> xy;
   std::vector<CategorySeries> category;
@@ -133,6 +136,9 @@ struct RadarOptions {
 
 /// Common Cartesian drawing inputs after axis inference and chart-specific defaults.
 struct Config {
+  /// Waterfall overrides and connection policy, present only for cumulative plots.
+  std::optional<WaterfallChartStyle> waterfall;
+  bool connectors = true;
   /// Present for series projected onto spokes.
   std::optional<RadarOptions> radar;
   /// Analysis and reference annotations in input order.
@@ -187,6 +193,8 @@ struct ViewConfig : Config {
 Config MakeConfig(ComboChartSpec&& spec);
 
 Config MakeConfig(RadarChartSpec&& spec);
+
+Config MakeConfig(WaterfallChartSpec&& spec);
 
 Config MakeConfig(LineChartSpec&& spec);
 
@@ -303,6 +311,11 @@ struct MarkStyle {
 
 /// Cartesian styles and text resolved for one theme and locale before layout.
 struct Presentation {
+  /// Resolved increase, decrease and total styles for cumulative bars.
+  std::vector<MarkStyle> step_styles;
+  /// Resolved connector brush and stroke.
+  Brush connector = Color::Transparent();
+  StrokeStyle connector_style;
   /// Resolved labels, including empty entries, indexed by overlay.
   std::vector<std::string> overlay_labels;
   /// Source snapshot retained for axis options and datum lookup.
@@ -339,6 +352,12 @@ struct Presentation {
   /// Theme preference applied to View transitions.
   bool reduced_motion = false;
 };
+
+inline const MarkStyle& StyleForMark(const Presentation& p, const Mark& mark) {
+  if (p.step_styles.empty()) return p.marks[mark.series];
+  const auto& step = p.config->data->balances[mark.sample];
+  return p.step_styles[step.kind != WaterfallStepKind::Change ? 2 : step.value < 0 ? 1 : 0];
+}
 
 /// One tick projected onto a physical axis.
 struct TickLayout {

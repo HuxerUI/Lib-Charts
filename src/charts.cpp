@@ -99,6 +99,23 @@ Config MakeConfig(RadarChartSpec&& spec) {
   return c;
 }
 
+Config MakeConfig(WaterfallChartSpec&& spec) {
+  Config c;
+  c.kind = Kind::Bar;
+  c.data = Access::DataOf(spec.data);
+  c.x = std::move(spec.category_axis);
+  c.y = std::move(spec.value_axis);
+  c.title = std::move(spec.title);
+  c.orientation = spec.orientation;
+  c.appearance = std::move(spec.appearance);
+  c.waterfall = std::move(spec.style);
+  c.connectors = spec.connectors;
+  c.legend.visible = false;
+  c.overlays = std::move(spec.overlays);
+  if (spec.data_labels.visible) c.data_labels = std::make_shared<const ChartDataLabelOptions>(std::move(spec.data_labels));
+  return c;
+}
+
 Config MakeConfig(LineChartSpec&& spec) {
   return CurveConfig(Kind::Line, spec);
 }
@@ -153,7 +170,7 @@ template <class D> D ChartComponent<D>::Appearance(ChartStyle value) && {
   return Change([&](Config& c) { c.appearance = std::move(value); });
 }
 
-template <class D> D ChartComponent<D>::Legend(ChartLegendOptions value) && {
+template <class D> D ChartComponent<D>::Legend(ChartLegendOptions value) && requires (!std::is_same_v<D, WaterfallChart>) {
   return Change([&](Config& c) { c.legend = value; });
 }
 
@@ -179,6 +196,7 @@ template <class D> D ChartComponent<D>::Overlay(ChartOverlay value) && requires 
 
 template class ChartComponent<ComboChart>;
 template class ChartComponent<RadarChart>;
+template class ChartComponent<WaterfallChart>;
 template class ChartComponent<LineChart>;
 template class ChartComponent<AreaChart>;
 template class ChartComponent<BarChart>;
@@ -391,6 +409,31 @@ RadarChart RadarChart::Style(RadarChartStyle value) && {
 
 RadarChart RadarChart::SeriesStyle(std::string key, RadarChartStyle value) && {
   return Change([&](Config& c) { c.series_styles[std::move(key)] = std::move(value); });
+}
+
+WaterfallChart::WaterfallChart(WaterfallChartData data) : WaterfallChart(WaterfallChartSpec{.data = std::move(data)}) {}
+
+WaterfallChart::WaterfallChart(WaterfallChartSpec spec)
+    : ChartComponent(std::make_shared<ViewConfig>(MakeConfig(std::move(spec)))) {}
+
+WaterfallChart WaterfallChart::CategoryAxis(ChartAxis value) && {
+  return Change([&](Config& c) { c.x = std::move(value); });
+}
+
+WaterfallChart WaterfallChart::ValueAxis(ChartAxis value) && {
+  return Change([&](Config& c) { c.y = std::move(value); });
+}
+
+WaterfallChart WaterfallChart::Orientation(ChartOrientation value) && {
+  return Change([&](Config& c) { c.orientation = value; });
+}
+
+WaterfallChart WaterfallChart::Connectors(bool value) && {
+  return Change([&](Config& c) { c.connectors = value; });
+}
+
+WaterfallChart WaterfallChart::Style(WaterfallChartStyle value) && {
+  return Change([&](Config& c) { c.waterfall = std::move(value); });
 }
 
 PieChart::PieChart(PieChartData data) : PieChart(PieChartSpec{.data = std::move(data)}) {}

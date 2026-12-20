@@ -71,6 +71,7 @@ export namespace huxerui {
     using huxerui::ChartTooltipFactory;
     using huxerui::ChartTooltipOptions;
     using huxerui::ChartTrendline;
+    using huxerui::ChartWaterfallValue;
     using huxerui::ChartXYValue;
     using huxerui::ComboChart;
     using huxerui::ComboChartSpec;
@@ -100,6 +101,12 @@ export namespace huxerui {
     using huxerui::ScatterSampling;
     using huxerui::ScatterSeries;
     using huxerui::ScatterSizeScale;
+    using huxerui::WaterfallChart;
+    using huxerui::WaterfallChartData;
+    using huxerui::WaterfallChartSpec;
+    using huxerui::WaterfallChartStyle;
+    using huxerui::WaterfallDatum;
+    using huxerui::WaterfallStepKind;
     using huxerui::XYChartData;
     using huxerui::XYDatum;
     using huxerui::XYSeries;

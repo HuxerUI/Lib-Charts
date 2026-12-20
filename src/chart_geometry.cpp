@@ -571,6 +571,11 @@ static Model SeriesModel(const Config& c) {
           p.upper = sum;
         }
       }
+      if (c.waterfall) {
+        const auto& balance = c.data->balances[i];
+        p.lower = balance.start;
+        p.upper = balance.end;
+      }
       if (!p.gap) {
         p.upper = ScaleValue(c.y, p.upper);
         if (c.kind == Kind::Area) p.lower = ScaleValue(c.y, p.lower);

@@ -143,6 +143,21 @@ void RadarTests() {
   Reject([&] { Discard(ChartPainter(RadarChartSpec{.radius_axis = ChartAxis::Category()})); });
 }
 
+void WaterfallTests() {
+  const WaterfallChartData data({{"a", "A", WaterfallStepKind::Change, 20}, {"b", "B", WaterfallStepKind::Subtotal},
+                                 {"c", "C", WaterfallStepKind::Change, -5}, {"d", "D", WaterfallStepKind::Subtotal},
+                                 {"e", "E", WaterfallStepKind::Total}});
+  const auto config = MakeConfig(WaterfallChartSpec{.data = data, .orientation = ChartOrientation::Horizontal});
+  const auto model = BuildModel(config);
+  Check(model.series[0][3].lower == 20 && model.series[0][3].upper == 15, "Subtotal covers the latest stage");
+  Check(model.series[0][4].lower == 0 && model.series[0][4].upper == 15, "Total covers the cumulative balance");
+  const auto geometry = BuildGeometry(config, model, {0, 0, 200, 300}, {ChartMarkerStyle{}});
+  const auto info = DatumInfo(*config.data, geometry.marks[2]);
+  Check(info.identity == ChartDatumIdentity{"", "c"} && std::get<ChartWaterfallValue>(info.value).value == -5,
+        "Waterfall reports the signed change");
+  Reject([] { WaterfallChartData({{"a", "A", WaterfallStepKind::Total, 2}}); });
+}
+
 void DataTests() {
   Reject([] { XYChartData({XYSeries("s", "S", {{"a", 1, 2}, {"b", 1, 3}})}); });
   Reject([] { XYChartData({XYSeries("s", "S", {{"a", 0, 2}, {"a", 1, 3}})}); });
@@ -1881,6 +1896,7 @@ int main() {
     SliceTests();
     PolarTests();
     RadarTests();
+    WaterfallTests();
     DataTests();
     GeometryTests();
     ProjectionTests();

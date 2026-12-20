@@ -202,6 +202,19 @@ void DrawRotatedLabel(PaintContext& paint, const Presentation& p, const TickLayo
 
 void PaintCartesianMarks(PaintContext& paint, const Presentation& p, const Geometry& geometry, float opacity) {
   const auto& c = *p.config;
+  if (c.waterfall && c.connectors) {
+    for (std::size_t i = 1; i < geometry.marks.size(); ++i) {
+      const auto& previous = geometry.marks[i - 1];
+      const auto& next = geometry.marks[i];
+      if (next.sample != previous.sample + 1) continue;
+      auto target = next.point;
+      if (c.orientation == ChartOrientation::Horizontal) target.x = previous.point.x;
+      else target.y = previous.point.y;
+      Path connector;
+      connector.MoveTo(previous.point).LineTo(target);
+      paint.StrokePath(connector, WithOpacity(p.connector, opacity), geometry.plot, p.connector_style);
+    }
+  }
   // Explicit plot-wide brush bounds keep gradients continuous across separately clipped contours and bars.
   for (const auto& contour : geometry.contours) {
     const auto& style = p.marks[contour.series];
@@ -210,7 +223,7 @@ void PaintCartesianMarks(PaintContext& paint, const Presentation& p, const Geome
     paint.StrokePath(contour.line, WithOpacity(style.stroke, opacity), geometry.plot, style.stroke_style);
   }
   for (const auto& mark : geometry.marks) {
-    const auto& style = p.marks[mark.series];
+    const auto& style = StyleForMark(p, mark);
     if (mark.kind == Kind::Bar) {
       const auto path = BarPath(mark, c.orientation, style.corner_radius);
       paint.FillPath(path, WithOpacity(style.fill, opacity), geometry.plot);
@@ -223,7 +236,7 @@ void PaintCartesianMarks(PaintContext& paint, const Presentation& p, const Geome
     paint.StrokePath(contour.line, WithOpacity(style.stroke, opacity), geometry.plot, style.stroke_style);
   }
   for (const auto& mark : geometry.marks) {
-    const auto& style = p.marks[mark.series];
+    const auto& style = StyleForMark(p, mark);
     if (mark.kind != Kind::Bar && style.marker.visible.value_or(false) && mark.area > 0.0F) {
       const auto path = MarkerPath(mark.point, mark.area, mark.shape);
       paint.FillPath(path, WithOpacity(*style.marker.fill, opacity));
@@ -277,7 +290,7 @@ void PaintCartesianDataLabels(PaintContext& paint, const Presentation& p, const 
                        : Rect{cx, mark.bounds.y + mark.bounds.height + 2.0F, w, h};
       }
     } else {
-      const auto& style = p.marks[mark.series];
+      const auto& style = StyleForMark(p, mark);
       const bool marker_visible = style.marker.visible.value_or(false) && mark.area > 0.0F;
       const float top_edge = marker_visible ? mark.bounds.y : mark.point.y;
       const float bottom_edge = marker_visible ? (mark.bounds.y + mark.bounds.height) : mark.point.y;
@@ -588,7 +601,7 @@ private:
     if (!found || width == 0.0F || color.alpha == 0.0F) return;
     if (state == Highlight::Hover) color.alpha *= 0.45F;
     const auto& mark = layout_.geometry.marks[*found];
-    const auto& style = P().marks[mark.series];
+    const auto& style = StyleForMark(P(), mark);
     Path outline;
     if (mark.kind == Kind::Bar) {
       outline = BarPath(mark, C().orientation, style.corner_radius);
@@ -806,6 +819,9 @@ private:
             C().data->entries[info.series_index].index->by_key.at(info.identity.datum_key)];
         context.position_text = P().categories[static_cast<std::size_t>(sample.x)];
         context.value_text = Format(ValueAxis(C(), info.series_index), value.value);
+      } else if constexpr (std::is_same_v<std::decay_t<decltype(value)>, ChartWaterfallValue>) {
+        context.position_text = P().categories[info.datum_index];
+        context.value_text = Format(C().y, value.value) + " (" + Format(C().y, value.start) + " to " + Format(C().y, value.end) + ")";
       } else if constexpr (requires { value.x; }) {
         context.position_text = Format(C().x, value.x);
         context.value_text = Format(ValueAxis(C(), info.series_index), value.y);
@@ -1002,6 +1018,25 @@ std::shared_ptr<const Presentation> ResolvePresentation(
     ValidateStroke(*style.marker.stroke_style);
     out->markers.push_back(style.marker);
     out->marks.push_back(std::move(style));
+  }
+  if (c.waterfall) {
+    const auto& style = *c.waterfall;
+    const auto& defaults = charts.waterfall;
+    auto resolve = [&](Color color, const BarChartStyle& base, const BarChartStyle& override_style) {
+      MarkStyle mark{.fill = color, .stroke = Color::Transparent()};
+      Merge(mark, charts.bar);
+      Merge(mark, base);
+      Merge(mark, override_style);
+      Nonnegative(mark.corner_radius);
+      ValidateStroke(mark.stroke_style);
+      out->step_styles.push_back(std::move(mark));
+    };
+    resolve(theme.colors.primary, defaults.increase, style.increase);
+    resolve(theme.colors.error, defaults.decrease, style.decrease);
+    resolve(theme.colors.secondary, defaults.total, style.total);
+    out->connector = style.connector.value_or(defaults.connector.value_or(Brush(*out->style.axis.line)));
+    out->connector_style = style.connector_style.value_or(defaults.connector_style.value_or(StrokeStyle{}));
+    ValidateStroke(out->connector_style);
   }
   for (const auto& category : *c.data->categories) out->categories.push_back(ChartText(category.label));
   for (const auto& tick : Access::Ticks(c.x)) out->x_tick_labels.push_back(tick.label ? std::optional(ChartText(*tick.label)) : std::nullopt);
