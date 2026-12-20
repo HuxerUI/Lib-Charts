@@ -82,6 +82,12 @@ void ComboTests() {
   Reject([] { Discard(ChartPainter(ComboChartSpec{.secondary_y_axis = ChartAxis::Category()})); });
   Check(geometry.marks[0].point.x == geometry.marks[3].point.x && geometry.marks[3].point.y == 70, "Shared centers");
   Check(Hit(geometry, {50, 85}, 0) == 0, "Bar hit inside a combo");
+  SetComboSeries(config, "second", LineSeriesOptions{});
+  Check(config.secondary.has_value(), "Explicit secondary scale survives a series override");
+  auto inferred = MakeConfig(ComboChartSpec{.data = Categories(), .series = spec.series});
+  Check(inferred.secondary && !Access::Grid(*inferred.secondary), "Inferred right scale has no duplicate grid");
+  SetComboSeries(inferred, "second", LineSeriesOptions{});
+  Check(!inferred.secondary, "Rebinding the last right-axis series removes its inferred scale");
   spec.series["second"] = BarSeriesOptions{};
   spec.bar_mode = BarMode::Stacked;
   Check(BuildModel(MakeConfig(ComboChartSpec(spec))).y == ChartNumericDomain{-20, 60}, "Combo stack");

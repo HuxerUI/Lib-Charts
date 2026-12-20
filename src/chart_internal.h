@@ -161,6 +161,8 @@ struct Config {
   std::vector<ChartOverlay> overlays;
   /// Optional second value axis shared by all right-bound series.
   std::optional<ChartAxis> secondary;
+  /// Only an inferred axis disappears when its last series returns to the primary axis.
+  bool inferred_secondary = false;
   /// Combo options indexed in snapshot order. Empty for homogeneous plots.
   std::vector<SeriesLayout> series;
 
@@ -208,6 +210,8 @@ struct ViewConfig : Config {
   /// Summary override and virtual datum budget for the plotting surface.
   ChartAccessibilityOptions accessibility;
 };
+
+void SetComboSeries(Config& config, const std::string& key, ComboSeriesOptions value);
 
 Config MakeConfig(ComboChartSpec&& spec);
 

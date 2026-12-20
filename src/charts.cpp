@@ -52,7 +52,14 @@ void SetComboSeries(Config& c, const std::string& key, ComboSeriesOptions value)
     }
     c.series_styles[key] = std::move(option.style);
   }, value);
-  if (series.secondary && !c.secondary) c.secondary = ChartAxis::Linear().Grid(false);
+  if (series.secondary && !c.secondary) {
+    c.secondary = ChartAxis::Linear().Grid(false);
+    c.inferred_secondary = true;
+  } else if (c.inferred_secondary && !series.secondary &&
+             std::none_of(c.series.begin(), c.series.end(), [](const SeriesLayout& item) { return item.secondary; })) {
+    c.secondary.reset();
+    c.inferred_secondary = false;
+  }
 }
 
 Config MakeConfig(ComboChartSpec&& spec) {
@@ -354,7 +361,10 @@ ComboChart ComboChart::YAxis(ChartAxis value) && {
 }
 
 ComboChart ComboChart::SecondaryYAxis(ChartAxis value) && {
-  return Change([&](Config& c) { c.secondary = std::move(value); });
+  return Change([&](Config& c) {
+    c.secondary = std::move(value);
+    c.inferred_secondary = false;
+  });
 }
 
 ComboChart ComboChart::Series(std::string key, ComboSeriesOptions value) && {
