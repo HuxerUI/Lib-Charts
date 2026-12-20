@@ -20,9 +20,12 @@ HeatmapChartData::HeatmapChartData(std::vector<ChartCategory> rows, std::vector<
   for (std::size_t i = 0; i < columns.size(); ++i) {
     Require(!columns[i].key.empty() && column_index.emplace(columns[i].key, i).second, "Invalid heatmap column key");
   }
+  double lo = std::numeric_limits<double>::infinity(), hi = -lo;
   for (std::size_t i = 0; i < cells.size(); ++i) {
     const auto& cell = cells[i];
     Require(std::isfinite(cell.value), "Heatmap values must be finite");
+    lo = std::min(lo, cell.value);
+    hi = std::max(hi, cell.value);
     const auto row = row_index.find(cell.row_key), column = column_index.find(cell.column_key);
     Require(row != row_index.end() && column != column_index.end(), "Heatmap cell references an unknown category");
     auto& index = *indices[row->second];
@@ -37,6 +40,7 @@ HeatmapChartData::HeatmapChartData(std::vector<ChartCategory> rows, std::vector<
   }
   data->rows = std::move(rows);
   data->categories = std::make_shared<const std::vector<ChartCategory>>(std::move(columns));
+  data->cell_domain = AutoDomain(lo, hi, false);
   data->cells = std::move(cells);
   data_ = std::move(data);
 }
@@ -60,14 +64,12 @@ void ResolveHeatmap(Presentation& p, const ChartTheme& charts, const ThemeSpec& 
     Require(std::isfinite(value) && value >= 0, "Invalid cell spacing or radius");
   p.colors = c.color_scale;
   if (p.colors.stops.empty()) p.colors.stops = {{0, theme.colors.surface_container_highest}, {1, theme.colors.primary}};
-  if (!p.colors.domain) {
-    double lo = std::numeric_limits<double>::infinity(), hi = -lo;
-    for (const auto& cell : c.data->cells) {
-      lo = std::min(lo, cell.value);
-      hi = std::max(hi, cell.value);
-    }
-    p.colors.domain = AutoDomain(lo, hi, false);
-  }
+  if (!p.colors.domain) p.colors.domain = c.data->cell_domain;
+}
+
+Rect HeatmapCellBounds(Rect slot, float spacing) {
+  if (slot.width <= spacing || slot.height <= spacing) return {};
+  return {slot.x + spacing / 2, slot.y + spacing / 2, slot.width - spacing, slot.height - spacing};
 }
 
 void LayoutHeatmapLegend(CartesianSurfaceLayout& layout, Rect& bounds, ChartLegendPlacement placement) {
@@ -98,16 +100,25 @@ static Color CellColor(const ChartColorScale& scale, double value) {
           std::lerp(a.color.blue, it->color.blue, t), std::lerp(a.color.alpha, it->color.alpha, t)};
 }
 
+Color HeatmapLabelColor(const Presentation& p, const Mark& mark) {
+  if (p.config->data_labels->text) return p.config->data_labels->text->foreground;
+  const auto color = CellColor(p.colors, mark.source.y);
+  const auto channel = [&](float foreground, float background) {
+    const float c = std::lerp(background, foreground, color.alpha);
+    return c <= 0.04045F ? c / 12.92F : std::pow((c + 0.055F) / 1.055F, 2.4F);
+  };
+  const float luminance = 0.2126F * channel(color.red, p.surface.red) +
+                          0.7152F * channel(color.green, p.surface.green) +
+                          0.0722F * channel(color.blue, p.surface.blue);
+  // Choose the higher contrast against the composited cell in linear light.
+  return luminance < 0.179F ? Color::White() : Color::Black();
+}
+
 void PaintHeatmap(PaintContext& paint, const Presentation& p, const CartesianSurfaceLayout& layout, float opacity) {
   const auto& g = layout.geometry;
   const auto& c = *p.config;
   const auto plot = layout.plot;
-  const float gap = *p.cells.spacing;
-  const auto draw = [&](Rect rect, const Brush& fill) {
-    if (rect.width <= gap || rect.height <= gap) return;
-    paint.DrawRect({rect.x + gap / 2, rect.y + gap / 2, rect.width - gap, rect.height - gap},
-                   fill, CornerRadii{*p.cells.corner_radius});
-  };
+  const auto corners = CornerRadii{*p.cells.corner_radius};
   ClipGuard clip(paint, plot);
   if (p.cells.missing_fill) {
     const float w = plot.width / static_cast<float>(g.x_domain.max - g.x_domain.min);
@@ -119,14 +130,15 @@ void PaintHeatmap(PaintContext& paint, const Presentation& p, const CartesianSur
       for (std::size_t j = 0; j < c.data->categories->size(); ++j) {
         if (index.contains((*c.data->categories)[j].key)) continue;
         const float x = plot.x + plot.width * static_cast<float>(AxisFraction(c.x, static_cast<double>(j), g.x_domain)) - w / 2;
-        if (x + w > plot.x && x < plot.x + plot.width) draw({x, y, w, h}, *p.cells.missing_fill);
+        const auto rect = HeatmapCellBounds({x, y, w, h}, *p.cells.spacing);
+        if (rect.Intersects(plot)) paint.DrawRect(rect, *p.cells.missing_fill, corners);
       }
     }
   }
   for (const auto& mark : g.marks) {
-    auto color = CellColor(p.colors, *c.data->entries[mark.series].index->samples[mark.sample].y);
+    auto color = CellColor(p.colors, mark.source.y);
     color.alpha *= opacity;
-    draw(mark.bounds, color);
+    paint.DrawRect(mark.bounds, color, corners);
   }
 }
 

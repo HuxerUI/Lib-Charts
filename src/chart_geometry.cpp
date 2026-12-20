@@ -715,7 +715,7 @@ std::optional<Mark> ProjectMark(const Config& c, const Model& model, Rect plot, 
 }
 
 Geometry BuildGeometry(const Config& c, const Model& model, Rect plot, const std::vector<ChartMarkerStyle>& markers,
-                       std::span<const ChartDatumIdentity> pinned) {
+                       std::span<const ChartDatumIdentity> pinned, float cell_spacing) {
   Geometry result{.kind = c.kind, .plot = plot, .x_domain = model.x, .y_domain = model.y,
                   .reverse_x = Access::Reversed(c.x), .reverse_y = Access::Reversed(c.y)};
   if (plot.IsEmpty()) return result;
@@ -771,8 +771,12 @@ Geometry BuildGeometry(const Config& c, const Model& model, Rect plot, const std
       if (p.gap) { flush(); previous_x.reset(); continue; }
       if (c.data->kind == DataKind::Category && previous_x && p.x != *previous_x + 1.0) flush();
       previous_x = p.x;
-      const auto projected = ProjectMark(c, model, plot, s, p, markers[s], slot, visible_count);
+      auto projected = ProjectMark(c, model, plot, s, p, markers[s], slot, visible_count);
       if (!projected) continue;
+      if (c.heatmap) {
+        projected->bounds = HeatmapCellBounds(projected->bounds, cell_spacing);
+        if (!projected->bounds.Intersects(plot)) continue;
+      }
       const auto& mark = *projected;
       if (c.kind == Kind::Scatter && c.scatter_sampling == ScatterSampling::Representative) {
         // Keep an original point per screen-space cell, never an aggregate. Pinned identities bypass reduction.

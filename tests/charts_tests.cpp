@@ -200,6 +200,18 @@ void HeatmapTests() {
   const auto layout = LayoutCartesianSurface(*p, model, bounds, nullptr);
   Check(layout.surface_bounds == bounds && layout.bounds.height < bounds.height && !layout.ramp.IsEmpty(),
         "Ramp allocation preserves the original retained surface bounds");
+  const auto spaced = BuildGeometry(config, model, {0, 0, 200, 100}, std::vector<ChartMarkerStyle>(2), {}, 4.0F);
+  Check(!Hit(spaced, {99, 25}, 0) && spaced.marks[0].bounds == Rect{2, 2, 96, 46},
+        "Heatmap spacing is excluded from paint and hit geometry");
+  HeatmapChartSpec spec{.data = data, .color_scale = {.stops = {{0, Color::White()}, {1, Color::Black()}}},
+                        .data_labels = {.visible = true}};
+  const auto colored = ResolvePresentation(std::make_shared<const Config>(MakeConfig(HeatmapChartSpec(spec))), {}, {}, {}, "");
+  Check(colored->colors.domain == ChartNumericDomain{-2, 1} &&
+        HeatmapLabelColor(*colored, g.marks.front()) == Color::White() &&
+        HeatmapLabelColor(*colored, g.marks.back()) == Color::Black(), "Heatmap contrast follows the cell background");
+  spec.data_labels.text = TextStyle{Font::System(12), Color::Rgb(1, 2, 3)};
+  const auto custom = ResolvePresentation(std::make_shared<const Config>(MakeConfig(std::move(spec))), {}, {}, {}, "");
+  Check(HeatmapLabelColor(*custom, g.marks.front()) == Color::Rgb(1, 2, 3), "Explicit heatmap label color takes priority");
   const auto zero = Hit(g, {150, 25}, 0);
   Check(zero.has_value(), "Zero-valued cells remain interactive");
   const auto info = DatumInfo(*config.data, g.marks[*zero]);

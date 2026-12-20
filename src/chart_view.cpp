@@ -337,6 +337,10 @@ void PaintCartesianDataLabels(PaintContext& paint, const Presentation& p, const 
       continue;
     }
     if (c.data_labels->avoid_overlap) placed.push_back(padded);
+    if (c.heatmap && position != ChartLabelPosition::Above && position != ChartLabelPosition::Below) {
+      label_style.foreground = HeatmapLabelColor(p, mark);
+      label_style.foreground.alpha *= opacity;
+    }
     paint.DrawText(box, text, label_style,
                    {.shaping = p.shaping, .align = align,
                     .vertical_align = TextVerticalAlign::Center, .wrap = TextWrap::NoWrap});
@@ -655,7 +659,8 @@ private:
     const auto& style = StyleForMark(P(), mark);
     Path outline;
     if (mark.kind == Kind::Bar) {
-      outline = BarPath(mark, C().orientation, style.corner_radius);
+      outline = C().heatmap ? Path::RoundedRect(mark.bounds, CornerRadii{*P().cells.corner_radius}) :
+                              BarPath(mark, C().orientation, style.corner_radius);
     } else {
       const bool visible = style.marker.visible.value_or(false) && mark.area > 0.0F;
       const float area = visible ? mark.area : 36.0F;
@@ -1182,7 +1187,7 @@ CartesianSurfaceLayout LayoutCartesianSurface(
   }
   out.plot = {bounds.x + left, bounds.y + top, std::max(0.0F, bounds.width - left - right),
               std::max(0.0F, bounds.height - top - bottom)};
-  out.geometry = BuildGeometry(c, model, out.plot, p.markers, pinned);
+  out.geometry = BuildGeometry(c, model, out.plot, p.markers, pinned, p.cells.spacing.value_or(0.0F));
   MeasureDataLabels(p, out, measurer);
   float last_right = -std::numeric_limits<float>::infinity();
   for (auto& t : out.x_ticks) {

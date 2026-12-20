@@ -29,9 +29,12 @@ struct Entry {
   std::shared_ptr<const SampleIndex> index;
 };
 struct Data {
-  /// Row keys and populated heatmap cells. The category table supplies columns.
+  /// Heatmap row keys. The category table supplies columns.
   std::vector<ChartCategory> rows;
+  /// Populated heatmap cells in input order.
   std::vector<HeatmapDatum> cells;
+  /// Automatic color range computed once for this snapshot.
+  ChartNumericDomain cell_domain;
   /// Original weighted intervals and their total, computed once.
   std::vector<HistogramBin> bins;
   double total_weight = 0.0;
@@ -335,9 +338,11 @@ struct MarkStyle {
 
 /// Cartesian styles and text resolved for one theme and locale before layout.
 struct Presentation {
-  /// Resolved row labels and cell appearance.
+  /// Localized row labels.
   std::vector<std::string> rows;
+  /// Resolved spacing, corner radius and missing cell fill.
   HeatmapChartStyle cells;
+  /// Effective heatmap range and color stops.
   ChartColorScale colors;
   /// Resolved increase, decrease and total styles for cumulative bars.
   std::vector<MarkStyle> step_styles;
@@ -588,7 +593,7 @@ std::optional<Mark> ProjectMark(const Config& config, const Model& model, Rect p
 
 Geometry BuildGeometry(const Config& config, const Model& model, Rect plot,
                        const std::vector<ChartMarkerStyle>& markers,
-                       std::span<const ChartDatumIdentity> pinned = {});
+                       std::span<const ChartDatumIdentity> pinned = {}, float cell_spacing = 0.0F);
 
 Geometry InterpolateGeometry(const Geometry& from, const Geometry& to, float progress, ChartInterpolation interpolation);
 
@@ -633,6 +638,10 @@ CartesianSurfaceLayout LayoutCartesianSurface(
     TextMeasurer* measurer, std::span<const ChartDatumIdentity> pinned = {});
 
 void ResolveHeatmap(Presentation& p, const ChartTheme& charts, const ThemeSpec& theme);
+
+Rect HeatmapCellBounds(Rect slot, float spacing);
+
+Color HeatmapLabelColor(const Presentation& presentation, const Mark& mark);
 
 void LayoutHeatmapLegend(CartesianSurfaceLayout& layout, Rect& bounds, ChartLegendPlacement placement);
 
