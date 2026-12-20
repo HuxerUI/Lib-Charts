@@ -143,12 +143,112 @@ View SelectionNote(const std::optional<ChartDatumInfo>& selection) {
   return Caption(text.str());
 }
 
+[[huxerui::composable]] View AnalysisExamples(bool expanded) {
+  static const CategoryChartData revenue({{"q1", "Q1"}, {"q2", "Q2"}, {"q3", "Q3"}, {"q4", "Q4"}}, {
+    CategorySeries("sales", "Revenue", {{"a", "q1", 120}, {"b", "q2", 145}, {"c", "q3", 132}, {"d", "q4", 185}}),
+    CategorySeries("profit", "Margin", {{"a", "q1", 19}, {"b", "q2", 24}, {"c", "q3", 21}, {"d", "q4", 31}}),
+  });
+  static const WaterfallChartData balance({
+    {"start", "Start", WaterfallStepKind::Change, 84},
+    {"sales", "Sales", WaterfallStepKind::Change, 55},
+    {"cost", "Costs", WaterfallStepKind::Change, -23},
+    {"tax", "Tax", WaterfallStepKind::Change, -12},
+    {"end", "End", WaterfallStepKind::Total},
+  });
+  static const auto distribution = [] {
+    constexpr double times[] = {5, 8, 8, 9, 12, 13, 13, 14, 16, 17, 17, 18, 21, 21, 24, 26, 33, 38};
+    return HistogramChartData::FromSamples(times, 7);
+  }();
+  static const HeatmapChartData volume(
+      {{"am", "Morning"}, {"pm", "Afternoon"}, {"eve", "Evening"}},
+      {{"mon", "Mon"}, {"tue", "Tue"}, {"wed", "Wed"}, {"thu", "Thu"}, {"fri", "Fri"}},
+      {{"am", "mon", 34}, {"am", "tue", 10}, {"am", "wed", 7}, {"am", "thu", 18}, {"am", "fri", 23},
+       {"pm", "mon", 15}, {"pm", "tue", 28}, {"pm", "wed", 42}, {"pm", "thu", 24}, {"pm", "fri", 30},
+       {"eve", "mon", 12}, {"eve", "tue", 20}, {"eve", "wed", 10}, {"eve", "thu", 5}, {"eve", "fri", 0}});
+  View combo = ChartCard(Column {
+    CardHeading("COMBO / DUAL AXIS", "Quarterly results", "Revenue in thousands and margin as a percentage"),
+    ComboChart(revenue)
+        .Series("sales", BarSeriesOptions{})
+        .Series("profit", LineSeriesOptions{.axis = ChartAxisBinding::Secondary, .style = {.marker = {.visible = true}}})
+        .YAxis(ChartAxis::Linear().Title("Revenue ($k)").Nice())
+        .SecondaryYAxis(ChartAxis::Linear().Domain({0, 40}).Grid(false).Title("Margin")
+            .Formatter([](double value) { return std::to_string(static_cast<int>(std::round(value))) + "%"; }))
+        .Legend({.interactive = false})
+        .Tooltip({.shared = true})
+        .Crosshair({.visible = true, .mode = ChartCrosshairMode::X})
+        .With(Frame{.height = 290.0F}),
+  });
+  View waterfall = ChartCard(Column {
+    CardHeading("WATERFALL / BALANCE", "Net change", "Revenue, costs and taxes reconcile the closing balance."),
+    WaterfallChart(balance)
+        .ValueAxis(ChartAxis::Linear().Nice())
+        .DataLabels({.visible = true})
+        .With(Frame{.height = 290.0F}),
+  });
+  View histogram = ChartCard(Column {
+    CardHeading("HISTOGRAM / FREQUENCY", "Response time", "18 measurements grouped into seven equal intervals"),
+    HistogramChart(distribution)
+        .XAxis(ChartAxis::Linear().Title("Milliseconds"))
+        .YAxis(ChartAxis::Linear().Nice())
+        .Style({.corner_radius = 0.0F})
+        .DataLabels({.visible = true})
+        .With(Frame{.height = 270.0F}),
+  });
+  View heatmap = ChartCard(Column {
+    CardHeading("HEATMAP / ACTIVITY", "Support volume", "Tickets received by weekday and shift"),
+    HeatmapChart(volume)
+        .Style({.spacing = 3.0F, .corner_radius = 4.0F})
+        .DataLabels({.visible = true})
+        .With(Frame{.height = 270.0F}),
+  });
+  return Column {
+    CardPair(expanded, combo, waterfall),
+    CardPair(expanded, histogram, heatmap),
+  }.With(Spacing(24.0F), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+[[huxerui::composable]] View RadialExamples(bool expanded) {
+  static const CategoryChartData quality(
+      {{"a", "Speed"}, {"b", "Cost"}, {"c", "Support"}, {"d", "Quality"}, {"e", "Reach"}},
+      {CategorySeries("current", "Current", {{"a", "a", 89}, {"b", "b", 46}, {"c", "c", 92}, {"d", "d", 77}, {"e", "e", 60}}),
+       CategorySeries("previous", "Previous", {{"a", "a", 63}, {"b", "b", 79}, {"c", "c", 49}, {"d", "d", 69}, {"e", "e", 80}})});
+  static const PieChartData channels({
+    {"web", "Website", 80}, {"store", "Retail", 56}, {"ads", "Search", 33}, {"social", "Social", 45},
+    {"app", "Mobile", 69}, {"email", "Email", 26},
+  });
+  const auto slices = UseState(channels);
+  const auto selection = UseState(std::optional<ChartDatumIdentity>{});
+  View radar = ChartCard(Column {
+    CardHeading("RADAR / DIMENSIONS", "Service scores", "Five dimensions scored from 0 to 100"),
+    RadarChart(quality)
+        .RadiusAxis(ChartAxis::Linear().Domain({0, 100}).TickCount(5))
+        .Legend({.interactive = false})
+        .With(Frame{.height = 330.0F}),
+  });
+  View polar = ChartCard(Column {
+    CardHeading("POLAR AREA / CHANNELS", "New customers", "Toggle channels in the legend to compare their volumes."),
+    PolarAreaChart(slices)
+        .RadiusAxis(ChartAxis::Linear().Domain({0, 100}).Labels(false))
+        .Legend({.value = ChartLegendValue::None})
+        .Tooltip({.enabled = true})
+        .DataLabels({.visible = true, .position = ChartLabelPosition::Outside, .leader_lines = true})
+        .Selection(selection)
+        .On<ChartEvents::SelectionRequested>([selection](const ChartDatumInfo& info) { selection = info.identity; })
+        .On<ChartEvents::SliceVisibilityRequested>([slices](const ChartSliceVisibilityRequest& request) {
+          slices = slices->WithSliceVisible(request.slice_key, request.visible);
+        })
+        .With(Frame{.height = 330.0F}),
+  });
+  return CardPair(expanded, radar, polar);
+}
+
 [[huxerui::composable]] View Gallery() {
   static const auto initial_trend = TrendData();
   static const auto initial_sales = SalesData();
   static const auto initial_scatter = ScatterData();
   static const auto initial_traffic_mix = TrafficMixData();
   const auto trend = UseState(initial_trend);
+  const auto viewport = UseState(ChartViewport{});
   const auto sales = UseState(initial_sales);
   const auto scatter = UseState(initial_scatter);
   const auto interpolation = UseState(std::size_t{0});
@@ -184,6 +284,12 @@ View SelectionNote(const std::optional<ChartDatumInfo>& selection) {
           .With(Semantics{.label = "Line interpolation"}),
     }.With(Spacing(16.0F), CrossAlign(CrossAxisAlignment::Center)),
     LineChart(trend)
+        .Viewport(viewport)
+        .Navigation({.zoom = ChartNavigationAxes::X, .pan = ChartNavigationAxes::X})
+        .Crosshair({.visible = true, .mode = ChartCrosshairMode::X})
+        .Tooltip({.shared = true})
+        .Overlay(ChartTrendline{.series_key = "north"})
+        .Overlay(ChartReferenceLine{.value = 4, .label = "Target"})
         .Interpolation(interpolations[interpolation])
         .XAxis(ChartAxis::Linear().Title("Time").Grid(false))
         .YAxis(ChartAxis::Linear().Title("Value").IncludeZero().TickCount(5))
@@ -191,7 +297,9 @@ View SelectionNote(const std::optional<ChartDatumInfo>& selection) {
         .Selection(SelectedIdentity(line_selection))
         .On<ChartEvents::SelectionRequested>([line_selection](const ChartDatumInfo& info) { line_selection = info; })
         .On<ChartEvents::SeriesVisibilityRequested>(trend_visibility)
+        .On<ChartEvents::ViewportRequested>([viewport](const ChartViewport& next) { viewport = next; })
         .With(Frame{.height = 280.0F}),
+    Caption("Scroll or pinch over the chart to zoom. Drag to pan the shared time range."),
     SelectionNote(line_selection),
   });
   View area = ChartCard(Column {
@@ -202,6 +310,7 @@ View SelectionNote(const std::optional<ChartDatumInfo>& selection) {
           .With(Semantics{.label = "Area mode"}),
     },
     AreaChart(trend)
+        .Viewport(viewport)
         .Mode(area_modes[area_mode])
         .XAxis(ChartAxis::Linear().Title("Time").TickCount(5).Grid(false))
         .YAxis(ChartAxis::Linear().Title(area_mode == 2 ? "Share" : "Value").TickCount(5))
@@ -298,6 +407,8 @@ View SelectionNote(const std::optional<ChartDatumInfo>& selection) {
     line,
     CardPair(expanded, area, bars),
     CardPair(expanded, categories, bubbles),
+    AnalysisExamples(expanded),
+    RadialExamples(expanded),
     pie,
     Caption("Built with HuxerUI Charts · sample data for demonstration"),
   }.With(Padding(expanded ? 32.0F : 20.0F), Spacing(24.0F), CrossAlign(CrossAxisAlignment::Stretch)))
