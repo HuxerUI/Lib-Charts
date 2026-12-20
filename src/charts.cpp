@@ -15,6 +15,7 @@ template <class Spec> Config SeriesConfig(Kind kind, Spec& spec, std::shared_ptr
   config.style = std::move(spec.style);
   for (auto& [key, style] : spec.series_styles) config.series_styles.emplace(key, std::move(style));
   if constexpr (requires { spec.overlays; }) config.overlays = std::move(spec.overlays);
+  if constexpr (requires { spec.viewport; }) config.viewport = spec.viewport;
   config.legend = spec.legend;
   if (spec.data_labels.visible) {
     config.data_labels = std::make_shared<const ChartDataLabelOptions>(std::move(spec.data_labels));
@@ -66,6 +67,7 @@ Config MakeConfig(ComboChartSpec&& spec) {
   c.area_mode = spec.area_mode;
   c.series.resize(c.data->entries.size());
   for (auto& [key, options] : spec.series) SetComboSeries(c, key, std::move(options));
+  c.viewport = spec.viewport;
   c.overlays = std::move(spec.overlays);
   c.legend = spec.legend;
   if (spec.data_labels.visible) c.data_labels = std::make_shared<const ChartDataLabelOptions>(std::move(spec.data_labels));
@@ -111,6 +113,7 @@ Config MakeConfig(WaterfallChartSpec&& spec) {
   c.waterfall = std::move(spec.style);
   c.connectors = spec.connectors;
   c.legend.visible = false;
+  c.viewport = spec.viewport;
   c.overlays = std::move(spec.overlays);
   if (spec.data_labels.visible) c.data_labels = std::make_shared<const ChartDataLabelOptions>(std::move(spec.data_labels));
   return c;
@@ -127,6 +130,7 @@ Config MakeConfig(HistogramChartSpec&& spec) {
   c.histogram = spec.mode;
   c.style = std::move(spec.style);
   c.legend.visible = false;
+  c.viewport = spec.viewport;
   c.overlays = std::move(spec.overlays);
   if (spec.data_labels.visible) c.data_labels = std::make_shared<const ChartDataLabelOptions>(std::move(spec.data_labels));
   return c;
@@ -142,6 +146,7 @@ Config MakeConfig(HeatmapChartSpec&& spec) {
   c.appearance = std::move(spec.appearance);
   c.heatmap = std::move(spec.style);
   c.color_scale = std::move(spec.color_scale);
+  c.viewport = spec.viewport;
   c.legend = spec.legend;
   if (spec.data_labels.visible) c.data_labels = std::make_shared<const ChartDataLabelOptions>(std::move(spec.data_labels));
   return c;
@@ -219,6 +224,18 @@ template <class D> D ChartComponent<D>::Accessibility(ChartAccessibilityOptions 
 
 template <class D> D ChartComponent<D>::DataLabels(ChartDataLabelOptions value) && {
   return Change([&](Config& c) { c.data_labels = std::make_shared<const ChartDataLabelOptions>(std::move(value)); });
+}
+
+template <class D> D ChartComponent<D>::Viewport(ChartViewport value) && requires (!std::is_same_v<D, RadarChart>) {
+  return Change([&](ViewConfig& c) { c.viewport = std::move(value); });
+}
+
+template <class D> D ChartComponent<D>::Navigation(ChartNavigationOptions value) && requires (!std::is_same_v<D, RadarChart>) {
+  return Change([&](ViewConfig& c) { c.navigation = std::move(value); });
+}
+
+template <class D> D ChartComponent<D>::Crosshair(ChartCrosshairOptions value) && requires (!std::is_same_v<D, RadarChart>) {
+  return Change([&](ViewConfig& c) { c.crosshair = std::move(value); });
 }
 
 template <class D> D ChartComponent<D>::Overlay(ChartOverlay value) && requires (!std::is_same_v<D, RadarChart> && !std::is_same_v<D, HeatmapChart>) {

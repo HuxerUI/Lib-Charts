@@ -36,6 +36,8 @@ export namespace huxerui {
     using huxerui::ChartCategoryValue;
     using huxerui::ChartColorScale;
     using huxerui::ChartColorStop;
+    using huxerui::ChartCrosshairMode;
+    using huxerui::ChartCrosshairOptions;
     using huxerui::ChartDataLabelOptions;
     using huxerui::ChartDatumIdentity;
     using huxerui::ChartDatumInfo;
@@ -54,6 +56,8 @@ export namespace huxerui {
     using huxerui::ChartMarkerShape;
     using huxerui::ChartMarkerStyle;
     using huxerui::ChartMovingAverage;
+    using huxerui::ChartNavigationAxes;
+    using huxerui::ChartNavigationOptions;
     using huxerui::ChartNumericDomain;
     using huxerui::ChartOrientation;
     using huxerui::ChartOverlay;
@@ -73,8 +77,10 @@ export namespace huxerui {
     using huxerui::ChartTickFormatter;
     using huxerui::ChartTooltipContext;
     using huxerui::ChartTooltipFactory;
+    using huxerui::ChartTooltipItem;
     using huxerui::ChartTooltipOptions;
     using huxerui::ChartTrendline;
+    using huxerui::ChartViewport;
     using huxerui::ChartWaterfallValue;
     using huxerui::ChartXYValue;
     using huxerui::ComboChart;

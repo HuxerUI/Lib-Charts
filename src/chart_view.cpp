@@ -1,5 +1,6 @@
 #include "chart_internal.h"
 #include <charts_resources.h>
+#include <huxerui/gesture.h>
 
 #include <algorithm>
 #include <cmath>
@@ -105,10 +106,12 @@ std::vector<TickLayout> Ticks(const ChartAxis& axis, ChartNumericDomain domain, 
   const auto& explicit_labels = secondary ? p.secondary_tick_labels : x ? p.x_tick_labels : p.y_tick_labels;
   if (Access::Category(axis)) {
     const auto& categories = !x && p.config->heatmap ? p.rows : p.categories;
-    const auto count = categories.size();
+    const auto first = static_cast<std::size_t>(std::max(0.0, std::ceil(domain.min)));
+    const auto end = std::min(categories.size(), static_cast<std::size_t>(std::floor(domain.max) + 1));
+    const auto count = end > first ? end - first : 0;
     const auto budget = std::max<std::size_t>(2, std::min<std::size_t>(Access::Count(axis), static_cast<std::size_t>(std::max(2.0F, length / 32.0F))));
     const auto stride = std::max<std::size_t>(1, (count + budget - 1) / budget);
-    for (std::size_t i = 0; i < count; i += stride) result.push_back({static_cast<double>(i), categories[i]});
+    for (std::size_t i = first; i < end; i += stride) result.push_back({static_cast<double>(i), categories[i]});
   } else if (!Access::Ticks(axis).empty()) {
     const auto& ticks = Access::Ticks(axis);
     for (std::size_t i = 0; i < ticks.size(); ++i) {
@@ -131,6 +134,8 @@ std::vector<TickLayout> Ticks(const ChartAxis& axis, ChartNumericDomain domain, 
 
 /// Inputs retained by the interactive plotting surface for one View declaration.
 struct ChartSurface {
+  /// Updated after layout. Gesture handlers retain only these dimensions, never a ViewNode.
+  std::shared_ptr<Rect> gesture_plot;
   /// View options for selection, animation, tooltips and accessibility.
   std::shared_ptr<const ViewConfig> config;
   /// Resolved styles and labels shared by the plot and its legend.
@@ -341,9 +346,10 @@ public:
       animation_data_ = previous.data;
     }
     if (changed_model) model_ = BuildModel(next);
+    else if (previous.viewport != next.viewport) ApplyViewport(model_, next.viewport);
     // Keep model rebuilding separate from layout and paint invalidation: a visual-only update need not
     // recompute domains or stacks, while a selection-only update can refresh pins without measuring axes.
-    const bool changed_geometry = changed_model || previous.interpolation != next.interpolation ||
+    const bool changed_geometry = changed_model || previous.viewport != next.viewport || previous.interpolation != next.interpolation ||
         previous.orientation != next.orientation || previous.sampling != next.sampling ||
         previous.scatter_sampling != next.scatter_sampling || previous.size_scale != next.size_scale ||
         !SameMarkerGeometry(spec_.presentation->markers, spec.presentation->markers);
@@ -356,6 +362,7 @@ public:
         spec_.presentation->cells != spec.presentation->cells;
     animate_next_ = animate_next_ || (changed_model && next.animation.enabled && !spec.presentation->reduced_motion);
     spec_ = spec;
+    if (spec_.gesture_plot) *spec_.gesture_plot = layout_.plot;
     if (!dirty_layout_) { RefreshPins(); RebuildSemantics(); }
     tooltip_dirty_ = true;
     InvalidatePaint(PaintInvalidation::Both);
@@ -385,6 +392,7 @@ public:
     if (c.selection) pins.push_back(*c.selection);
     if (cursor_) pins.push_back(*cursor_);
     layout_ = LayoutCartesianSurface(p, model_, bounds, &measurer, pins);
+    if (spec_.gesture_plot) *spec_.gesture_plot = layout_.plot;
     base_mark_count_ = layout_.geometry.marks.size();
     dirty_layout_ = false;
     if (cursor_ && !Find(*cursor_)) cursor_.reset();
@@ -412,7 +420,7 @@ public:
 
   FrameResult OnFrame(ViewNode& node, const FrameInfo& frame) override {
     enabled_ = node.IsEnabled();
-    if (!enabled_) { hover_.reset(); cursor_.reset(); keyboard_cursor_ = false; pressed_.reset(); DismissTooltip(); }
+    if (!enabled_) { pointer_.reset(); hover_.reset(); cursor_.reset(); keyboard_cursor_ = false; pressed_.reset(); DismissTooltip(); }
     // Geometry preparation only records invalidated hover state; notify the application from the frame callback.
     if (hover_notification_pending_) {
       hover_notification_pending_ = false;
@@ -432,8 +440,20 @@ public:
   bool HoverHitTest(ViewNode&, Point point) const override { return layout_.plot.Contains(point); }
 
   void OnHover(ViewNode&, const HoverEvent& event) override {
-    const auto hit = event.type == HoverEventType::Leave ? std::nullopt :
-        Hit(layout_.geometry, event.position, Slop());
+    pointer_ = event.type == HoverEventType::Leave ? std::nullopt : std::optional(event.position);
+    auto hit = pointer_ ? Hit(layout_.geometry, event.position, Slop()) : std::nullopt;
+    if (C().crosshair.visible) InvalidatePaint();
+    if (pointer_ && !hit && !C().heatmap && (C().tooltip->shared || (C().crosshair.visible && C().crosshair.snap_to_data))) {
+      float nearest = std::numeric_limits<float>::infinity();
+      for (std::size_t i = 0; i < layout_.geometry.marks.size(); ++i) {
+        const auto& point = layout_.geometry.marks[i].point;
+        if (!layout_.plot.Contains(point)) continue;
+        const float distance = C().crosshair.visible && C().crosshair.mode == ChartCrosshairMode::Both ?
+            std::hypot(point.x - pointer_->x, point.y - pointer_->y) :
+            C().orientation == ChartOrientation::Horizontal ? std::abs(point.y - pointer_->y) : std::abs(point.x - pointer_->x);
+        if (distance < nearest) { nearest = distance; hit = i; }
+      }
+    }
     std::optional<ChartDatumIdentity> next;
     if (hit) next = Info(*hit).identity;
     // Moving within one datum is not an identity transition and must not repeatedly emit HoverChanged.
@@ -582,6 +602,15 @@ public:
     // Transient highlights live in the foreground so hover can repaint without rerecording axes and data marks.
     ClipGuard clip(paint, layout_.plot);
     const auto keyboard = focused_ && keyboard_cursor_ ? cursor_ : std::nullopt;
+    if (enabled_ && C().crosshair.visible) {
+      auto anchor = pointer_;
+      if (C().crosshair.snap_to_data || !pointer_) {
+        anchor.reset();
+        if (const auto key = hover_ ? hover_ : keyboard)
+          if (auto i = Find(*key)) anchor = layout_.geometry.marks[*i].point;
+      }
+      if (anchor) PaintCrosshair(paint, C().crosshair, layout_.plot, *anchor, *P().style.axis.line);
+    }
     // Resolve overlapping states by identity before painting; alpha must not accumulate on the same datum.
     if (hover_ && hover_ != C().selection && hover_ != keyboard) PaintHighlight(paint, *hover_, Highlight::Hover);
     if (C().selection && C().selection != keyboard) PaintHighlight(paint, *C().selection, Highlight::Selection);
@@ -854,12 +883,35 @@ private:
     const auto mark = identity ? Find(*identity) : std::nullopt;
     if (!enabled_ || !C().tooltip->enabled || !mark) { DismissTooltip(); return; }
     auto context = TooltipContext(Info(*mark));
+    if (C().tooltip->shared && !C().heatmap) {
+      const auto& target = layout_.geometry.marks[*mark];
+      const double x = C().data->entries[target.series].index->samples[target.sample].x;
+      for (std::size_t i = 0; i < C().data->entries.size(); ++i) {
+        const auto& entry = C().data->entries[i];
+        if (!entry.visible) continue;
+        const auto& samples = entry.index->samples;
+        const bool scatter = C().data->kind == DataKind::Scatter;
+        auto it = scatter ? samples.begin() :
+            std::lower_bound(samples.begin(), samples.end(), x, [](const Sample& s, double v) { return s.x < v; });
+        for (; it != samples.end(); ++it) {
+          if (!scatter && it->x != x) break;
+          if (it->x != x) continue;
+          if (auto m = Project(i, static_cast<std::size_t>(it - samples.begin()))) {
+            auto item = TooltipContext(DatumInfo(*C().data, *m));
+            context.items.push_back({std::move(item.datum), std::move(item.series_label), std::move(item.value_text)});
+          }
+        }
+      }
+    }
     auto custom = C().tooltip->content;
     const auto style = spec_.tooltip;
     // Popup content may be built after this callback returns; capture owned values rather than geometry references.
     ViewFactory factory = [context, custom, style] {
       if (custom) return custom(context);
-      return Text(context.series_label + "\n" + context.position_text + ": " + context.value_text)
+      std::string text = context.position_text;
+      if (context.items.empty()) text = context.series_label + "\n" + text + ": " + context.value_text;
+      else for (const auto& item : context.items) text += "\n" + item.series_label + ": " + item.value_text;
+      return Text(text)
           .Style(style.text_style)
           .With(Padding(style.padding), Background(style.background), CornerRadius(style.corner_radii),
                 style.shadow, Frame{.max_width = style.maximum_width, .min_height = style.minimum_height});
@@ -909,6 +961,7 @@ private:
   std::optional<Geometry> animation_target_;
   std::shared_ptr<const Data> animation_data_;
   std::vector<std::pair<std::uint64_t, std::size_t>> semantic_marks_;
+  std::optional<Point> pointer_;
   std::optional<ChartDatumIdentity> hover_;
   std::optional<ChartDatumIdentity> cursor_;
   std::optional<ChartDatumIdentity> pressed_;
@@ -1268,7 +1321,12 @@ void PaintLegendSwatch(PaintContext& paint, Size size, Kind kind, const MarkStyl
   const auto presentation = UsePresentation(config);
   const auto events = UseEvents();
   const auto popup_target = UseViewHandle();
+  if (config->crosshair.stroke_style) ValidateStroke(*config->crosshair.stroke_style);
+  const bool zoom = config->navigation.zoom != ChartNavigationAxes::None;
+  const bool pan = config->navigation.pan != ChartNavigationAxes::None;
+  const auto gesture_plot = zoom || pan ? std::make_shared<Rect>() : nullptr;
   ChartSurface chart_surface{
+      .gesture_plot = gesture_plot,
       .config = config,
       .presentation = presentation,
       .tooltip = UseEnvironment<TooltipStyle>(),
@@ -1285,6 +1343,34 @@ void PaintLegendSwatch(PaintContext& paint, Size size, Kind kind, const MarkStyl
             Frame{.min_width = 240.0F, .min_height = 180.0F})
       .On<ChartEvents::SelectionRequested>([events](const ChartDatumInfo& info) { events.Emit<ChartEvents::SelectionRequested>(info); })
       .On<ChartEvents::HoverChanged>([events](const std::optional<ChartDatumInfo>& info) { events.Emit<ChartEvents::HoverChanged>(info); });
+  if (gesture_plot) {
+    const auto request = [events, config, gesture_plot](Point anchor, Point delta, float scale) {
+      const auto next = NavigateViewport(*config, *gesture_plot, anchor, delta, scale);
+      if (next == config->viewport) return false;
+      events.Emit<ChartEvents::ViewportRequested>(next);
+      return true;
+    };
+    surface = std::move(surface).With(TransformGesture{})
+        .On<TransformEvents::Changed>([request](const TransformEvent& gesture) {
+          request(gesture.centroid, gesture.pan, gesture.scale);
+        });
+    if (pan) {
+      const bool horizontal = config->orientation == ChartOrientation::Horizontal;
+      const auto axes = config->navigation.pan;
+      DragGesture drag;
+      if (axes != ChartNavigationAxes::Both)
+        drag.axis = (axes == ChartNavigationAxes::X) != horizontal ? Axis::Horizontal : Axis::Vertical;
+      surface = std::move(surface).With(drag)
+          .On<DragEvents::Changed>([request](const DragEvent& gesture) { request(gesture.position, gesture.delta, 1); });
+    }
+    if (zoom) {
+      surface = std::move(surface).On<ViewEvents::ScrollInput>([request, gesture_plot](const ScrollInputEvent& event) {
+        const auto plot = *gesture_plot;
+        return request({plot.x + plot.width / 2, plot.y + plot.height / 2}, {},
+                       std::exp(std::clamp(-event.delta_y * 0.004F, -3.0F, 3.0F)));
+      });
+    }
+  }
   Views legend_items;
   if (config->legend.visible && !config->heatmap) {
     for (std::size_t i = 0; i < config->data->entries.size(); ++i) {

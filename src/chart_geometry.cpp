@@ -631,6 +631,10 @@ static Model SeriesModel(const Config& c) {
 Model BuildModel(const Config& c) {
   auto model = SeriesModel(c);
   BuildOverlays(c, model);
+  model.full_x = model.x;
+  model.full_y = model.y;
+  model.full_secondary = model.secondary;
+  ApplyViewport(model, c.viewport);
   return model;
 }
 
@@ -686,7 +690,7 @@ std::optional<Mark> ProjectMark(const Config& c, const Model& model, Rect plot, 
     // Group slots belong to visible series, so an absent datum leaves its slot empty without shifting peers.
     const bool horizontal = c.orientation == ChartOrientation::Horizontal;
     const float band = (horizontal ? plot.height : plot.width) /
-                       static_cast<float>(std::max<std::size_t>(1, c.data->categories->size()));
+                       static_cast<float>(model.x.max - model.x.min);
     const float count = grouped ? static_cast<float>(visible_count) : 1.0F;
     const float thickness = band * 0.8F / count;
     const float shift = grouped ? thickness * (static_cast<float>(slot) + 0.5F - count / 2.0F) : 0.0F;

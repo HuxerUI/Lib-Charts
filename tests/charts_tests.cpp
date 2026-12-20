@@ -190,6 +190,22 @@ void HeatmapTests() {
   Reject([] { Discard(ChartPainter(HeatmapChartSpec{.color_scale = {.stops = {{0.5, {}}, {0.2, {}}}}})); });
 }
 
+void ViewportTests() {
+  ViewConfig c{BarConfig(Categories())};
+  c.navigation = {.zoom = ChartNavigationAxes::X, .pan = ChartNavigationAxes::Both};
+  const Rect plot{20, 10, 100, 100};
+  c.viewport = NavigateViewport(c, plot, {70, 60}, {}, 2);
+  Check(c.viewport.x == ChartNumericDomain{0.25, 0.75} && c.viewport.y == ChartNumericDomain{}, "Anchored zoom");
+  auto model = BuildModel(c);
+  Check(model.x == ChartNumericDomain{0.25, 1.75}, "Viewport trims the full category domain");
+  c.viewport = NavigateViewport(c, plot, {}, {75, 0}, 1);
+  Check(c.viewport.x == ChartNumericDomain{0, 0.5}, "Drag stops at the domain boundary");
+  c.x = ChartAxis::Category().Reversed();
+  Check(NavigateViewport(c, plot, {}, {50, 0}, 1).x == ChartNumericDomain{0.25, 0.75}, "Reversed pan");
+  Reject([&] { ApplyViewport(model, {.x = {-0.2, 1}}); });
+  Reject([&] { ApplyViewport(model, {.x = {0.8, 0.8}}); });
+}
+
 void DataTests() {
   Reject([] { XYChartData({XYSeries("s", "S", {{"a", 1, 2}, {"b", 1, 3}})}); });
   Reject([] { XYChartData({XYSeries("s", "S", {{"a", 0, 2}, {"a", 1, 3}})}); });
@@ -1931,6 +1947,7 @@ int main() {
     WaterfallTests();
     HistogramTests();
     HeatmapTests();
+    ViewportTests();
     DataTests();
     GeometryTests();
     ProjectionTests();

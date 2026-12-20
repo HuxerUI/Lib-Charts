@@ -1037,6 +1037,64 @@ struct ChartSliceVisibilityRequest {
   bool operator==(const ChartSliceVisibilityRequest&) const = default;
 };
 
+/// Controlled visible subranges of the full projected axes. Both intervals lie in [0, 1].
+struct ChartViewport {
+  /// Position or category axis before display reversal.
+  ChartNumericDomain x;
+  /// Value axis, including the corresponding fraction of any secondary scale.
+  ChartNumericDomain y;
+
+  bool operator==(const ChartViewport&) const = default;
+};
+
+/// Logical axis selection for a navigation gesture.
+enum class ChartNavigationAxes {
+  /// Disable this gesture.
+  None,
+  /// Position or category axis only.
+  X,
+  /// Value axis only.
+  Y,
+  /// Both axes.
+  Both
+};
+
+/// Opt-in desktop wheel, drag, touch and trackpad gestures. The application accepts viewport requests.
+struct ChartNavigationOptions {
+  /// Axes scaled around the plot center for wheel input or the pinch centroid for touch and trackpads.
+  ChartNavigationAxes zoom = ChartNavigationAxes::None;
+  /// Axes translated by a drag or two-finger pan.
+  ChartNavigationAxes pan = ChartNavigationAxes::None;
+
+  bool operator==(const ChartNavigationOptions&) const = default;
+};
+
+/// Screen coordinates indicated by the cursor guides.
+enum class ChartCrosshairMode {
+  /// Vertical guide.
+  X,
+  /// Horizontal guide.
+  Y,
+  /// Both guides.
+  Both
+};
+
+/// Noninteractive guides painted above the plot.
+struct ChartCrosshairOptions {
+  /// Show guides for the hover position or keyboard cursor.
+  bool visible = false;
+  /// Direction of visible guides.
+  ChartCrosshairMode mode = ChartCrosshairMode::Both;
+  /// Anchor to the closest visible observation instead of following the pointer.
+  bool snap_to_data = true;
+  /// Defaults to the axis line color.
+  std::optional<Brush> stroke;
+  /// Optional line width and dash pattern.
+  std::optional<StrokeStyle> stroke_style;
+
+  bool operator==(const ChartCrosshairOptions&) const = default;
+};
+
 /// Contains typed event keys registered through the chart's inherited View::On() API.
 ///
 /// Events target the owning chart's current handler and do not bubble between chart instances.
@@ -1055,6 +1113,10 @@ struct ChartSliceVisibilityRequest {
 ///     });
 /// @endcode
 struct ChartEvents {
+  /// Proposes a normalized viewport without mutating application state.
+  struct ViewportRequested : Event<void(const ChartViewport&)> {};
+
+
   /// Requests a new snapshot through PieChartData::WithSliceVisible().
   struct SliceVisibilityRequested : Event<void(const ChartSliceVisibilityRequest&)> {};
 
@@ -1098,6 +1160,16 @@ struct ChartLegendOptions {
   ChartLegendValue value = ChartLegendValue::Auto;
   bool operator==(const ChartLegendOptions&) const = default;
 };
+/// One resolved row of a shared tooltip.
+struct ChartTooltipItem {
+  /// Original observation.
+  ChartDatumInfo datum;
+  /// Localized series name.
+  std::string series_label;
+  /// Value formatted with this series' axis.
+  std::string value_text;
+};
+
 /// Owns the datum and resolved display strings passed to a custom tooltip content factory.
 /// No mounted node, geometry-cache reference or platform object is exposed to the factory.
 struct ChartTooltipContext {
@@ -1110,7 +1182,10 @@ struct ChartTooltipContext {
   /// Formatted original y/value, with optional scatter magnitude and percent-stack percentage appended.
   /// Inspect datum.value when custom content needs independently formatted numeric fields.
   std::string value_text;
+  /// Visible observations at the same category or exact x. Empty for individual popups.
+  std::vector<ChartTooltipItem> items;
 };
+
 /// Produces informational popup content from const ChartTooltipContext& and returns a normal SDK View.
 ///
 /// The context is borrowed during the factory call but owns its fields and may be copied into child factories.
@@ -1133,6 +1208,8 @@ struct ChartTooltipOptions {
   bool enabled = true;
   /// Optional custom content factory. Empty uses the chart's standard content and the SDK TooltipStyle.
   ChartTooltipFactory content;
+  /// Include all visible series at the hovered x coordinate or category in the popup.
+  bool shared = false;
 };
 /// Configures retained data-update animation without per-frame composition or State writes.
 /// Stable keys match old/new data. Compatible mark topology interpolates; incompatible or clipped contours fade in.
@@ -1305,6 +1382,8 @@ struct LineChartSpec {
   ChartDataLabelOptions data_labels;
   /// Decorations in declaration order, using the same scale and clip as the data.
   std::vector<ChartOverlay> overlays;
+  /// Normalized portion of the full axes visible on screen and in offscreen output.
+  ChartViewport viewport;
 };
 
 /// Describes an area chart for AreaChart or ChartPainter. An unset x_axis follows the data type.
@@ -1338,6 +1417,8 @@ struct AreaChartSpec {
   ChartDataLabelOptions data_labels;
   /// Decorations in declaration order, using the same scale and clip as the data.
   std::vector<ChartOverlay> overlays;
+  /// Normalized portion of the full axes visible on screen and in offscreen output.
+  ChartViewport viewport;
 };
 
 /// Describes a bar chart for BarChart or ChartPainter. Axis roles stay the same in either orientation.
@@ -1366,6 +1447,8 @@ struct BarChartSpec {
   ChartDataLabelOptions data_labels;
   /// Decorations in declaration order, using the same scale and clip as the data.
   std::vector<ChartOverlay> overlays;
+  /// Normalized portion of the full axes visible on screen and in offscreen output.
+  ChartViewport viewport;
 };
 
 /// Describes a scatter or bubble chart for ScatterChart or ChartPainter.
@@ -1394,6 +1477,8 @@ struct ScatterChartSpec {
   ChartDataLabelOptions data_labels;
   /// Decorations in declaration order, using the same scale and clip as the data.
   std::vector<ChartOverlay> overlays;
+  /// Normalized portion of the full axes visible on screen and in offscreen output.
+  ChartViewport viewport;
 };
 
 /// Selects the independently scaled value axis of a combination series.
@@ -1463,6 +1548,8 @@ struct ComboChartSpec {
   ChartDataLabelOptions data_labels;
   /// Decorations in declaration order, using the same scale and clip as the data.
   std::vector<ChartOverlay> overlays;
+  /// Normalized portion of the full axes visible on screen and in offscreen output.
+  ChartViewport viewport;
 };
 
 /// Describes a pie or donut for PieChart or ChartPainter. Only the chart-wide style controls geometry.
@@ -1556,6 +1643,8 @@ struct WaterfallChartSpec {
   ChartDataLabelOptions data_labels;
   /// Reference lines and ranges on the value scale.
   std::vector<ChartOverlay> overlays;
+  /// Normalized portion of the full axes visible on screen and in offscreen output.
+  ChartViewport viewport;
 };
 
 /// Variable-width bars with either absolute or normalized heights.
@@ -1578,6 +1667,8 @@ struct HistogramChartSpec {
   ChartDataLabelOptions data_labels;
   /// Reference lines or bands on the sample and amount axes.
   std::vector<ChartOverlay> overlays;
+  /// Normalized portion of the full axes visible on screen and in offscreen output.
+  ChartViewport viewport;
 };
 
 /// Two category axes and a continuous color scale over sparse measurements.
@@ -1600,6 +1691,8 @@ struct HeatmapChartSpec {
   ChartLegendOptions legend{.interactive = false};
   /// Labels centered on the cells.
   ChartDataLabelOptions data_labels;
+  /// Normalized portion of the full axes visible on screen and in offscreen output.
+  ChartViewport viewport;
 };
 
 /// Supplies the drawing environment for one ChartPainter::Paint() call.
@@ -1681,6 +1774,15 @@ public:
   /// @return The updated chart declaration.
   /// @see ChartDataLabelOptions
   Derived DataLabels(ChartDataLabelOptions value) &&;
+
+  /// Selects the normalized visible range.
+  Derived Viewport(ChartViewport value) && requires (!std::is_same_v<Derived, RadarChart>);
+
+  /// Enables gestures that emit ChartEvents::ViewportRequested.
+  Derived Navigation(ChartNavigationOptions value) && requires (!std::is_same_v<Derived, RadarChart>);
+
+  /// Sets the foreground cursor guides.
+  Derived Crosshair(ChartCrosshairOptions value) && requires (!std::is_same_v<Derived, RadarChart>);
 
   /// Adds one static decoration without changing the data snapshot or axis domain.
   Derived Overlay(ChartOverlay value) && requires (!std::is_same_v<Derived, RadarChart> && !std::is_same_v<Derived, HeatmapChart>);

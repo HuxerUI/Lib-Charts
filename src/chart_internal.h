@@ -142,6 +142,8 @@ struct RadarOptions {
 
 /// Common Cartesian drawing inputs after axis inference and chart-specific defaults.
 struct Config {
+  /// Visible scale fractions applied after computing full data domains.
+  ChartViewport viewport;
   /// Cell style and continuous scale for matrix data.
   std::optional<HeatmapChartStyle> heatmap;
   ChartColorScale color_scale;
@@ -191,6 +193,9 @@ inline const ChartAxis& ValueAxis(const Config& c, std::size_t series) {
 
 /// Adds interaction and composition options to the Cartesian drawing inputs.
 struct ViewConfig : Config {
+  /// Optional guides and controlled gesture policies.
+  ChartCrosshairOptions crosshair;
+  ChartNavigationOptions navigation;
   /// Application-controlled selection, independent of hover and keyboard focus.
   std::optional<ChartDatumIdentity> selection;
   /// Popup options and optional content factory retained by the View.
@@ -234,6 +239,10 @@ struct NumericPoint {
 };
 
 struct Model {
+  /// Uncropped domains allow navigation without recomputing stacks or analytical paths.
+  ChartNumericDomain full_x;
+  ChartNumericDomain full_y;
+  ChartNumericDomain full_secondary;
   /// Unreduced analytical paths in scale space. Null points separate discontinuous runs.
   std::vector<std::vector<std::optional<NumericPoint>>> overlay_paths;
   std::vector<std::vector<ModelSample>> series;
@@ -545,6 +554,12 @@ bool SameModel(const Config& a, const Config& b);
 void BuildOverlays(const Config& config, Model& model);
 
 void PaintOverlays(PaintContext& paint, const Presentation& presentation, const Model& model, Rect plot, bool bands);
+
+void ApplyViewport(Model& model, ChartViewport viewport);
+
+ChartViewport NavigateViewport(const ViewConfig& config, Rect plot, Point anchor, Point delta, float scale);
+
+void PaintCrosshair(PaintContext& paint, const ChartCrosshairOptions& options, Rect plot, Point point, Color color);
 
 Model BuildModel(const Config& config);
 
