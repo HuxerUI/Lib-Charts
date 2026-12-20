@@ -14,7 +14,7 @@ template <class Spec> Config SeriesConfig(Kind kind, Spec& spec, std::shared_ptr
   config.appearance = std::move(spec.appearance);
   config.style = std::move(spec.style);
   for (auto& [key, style] : spec.series_styles) config.series_styles.emplace(key, std::move(style));
-  config.overlays = std::move(spec.overlays);
+  if constexpr (requires { spec.overlays; }) config.overlays = std::move(spec.overlays);
   config.legend = spec.legend;
   if (spec.data_labels.visible) {
     config.data_labels = std::make_shared<const ChartDataLabelOptions>(std::move(spec.data_labels));
@@ -91,6 +91,14 @@ SectorSpec MakePolarSpec(PolarAreaChartSpec spec) {
   return result;
 }
 
+Config MakeConfig(RadarChartSpec&& spec) {
+  auto c = SeriesConfig(Kind::Line, spec, Access::DataOf(spec.data));
+  c.x = ChartAxis::Category();
+  c.y = std::move(spec.radius_axis);
+  c.radar = RadarOptions{spec.grid_shape, spec.start_angle};
+  return c;
+}
+
 Config MakeConfig(LineChartSpec&& spec) {
   return CurveConfig(Kind::Line, spec);
 }
@@ -165,11 +173,12 @@ template <class D> D ChartComponent<D>::DataLabels(ChartDataLabelOptions value) 
   return Change([&](Config& c) { c.data_labels = std::make_shared<const ChartDataLabelOptions>(std::move(value)); });
 }
 
-template <class D> D ChartComponent<D>::Overlay(ChartOverlay value) && {
+template <class D> D ChartComponent<D>::Overlay(ChartOverlay value) && requires (!std::is_same_v<D, RadarChart>) {
   return Change([&](Config& c) { c.overlays.push_back(std::move(value)); });
 }
 
 template class ChartComponent<ComboChart>;
+template class ChartComponent<RadarChart>;
 template class ChartComponent<LineChart>;
 template class ChartComponent<AreaChart>;
 template class ChartComponent<BarChart>;
@@ -357,6 +366,31 @@ PolarAreaChart PolarAreaChart::Animation(ChartAnimationOptions value) && {
 
 PolarAreaChart PolarAreaChart::Accessibility(ChartAccessibilityOptions value) && {
   return Change([&](auto& c) { c.accessibility = std::move(value); });
+}
+
+RadarChart::RadarChart(CategoryChartData data) : RadarChart(RadarChartSpec{.data = std::move(data)}) {}
+
+RadarChart::RadarChart(RadarChartSpec spec)
+    : ChartComponent(std::make_shared<ViewConfig>(MakeConfig(std::move(spec)))) {}
+
+RadarChart RadarChart::RadiusAxis(ChartAxis value) && {
+  return Change([&](Config& c) { c.y = std::move(value); });
+}
+
+RadarChart RadarChart::GridShape(RadarGridShape value) && {
+  return Change([&](Config& c) { c.radar->grid = value; });
+}
+
+RadarChart RadarChart::StartAngle(float value) && {
+  return Change([&](Config& c) { c.radar->angle = value; });
+}
+
+RadarChart RadarChart::Style(RadarChartStyle value) && {
+  return Change([&](Config& c) { c.style = std::move(value); });
+}
+
+RadarChart RadarChart::SeriesStyle(std::string key, RadarChartStyle value) && {
+  return Change([&](Config& c) { c.series_styles[std::move(key)] = std::move(value); });
 }
 
 PieChart::PieChart(PieChartData data) : PieChart(PieChartSpec{.data = std::move(data)}) {}

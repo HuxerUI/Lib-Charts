@@ -640,7 +640,7 @@ private:
   }
 
   void MatchAnimation() {
-    if (!animation_from_ || !animation_data_ || animation_from_->marks.size() != layout_.geometry.marks.size() ||
+    if (C().radar || !animation_from_ || !animation_data_ || animation_from_->marks.size() != layout_.geometry.marks.size() ||
         animation_from_->contours.size() != layout_.geometry.contours.size()) {
       animation_from_.reset();
       return;
@@ -708,6 +708,11 @@ private:
   }
 
   std::optional<Mark> Project(std::size_t series, std::size_t sample) const {
+    if (C().radar) {
+      for (const auto& mark : layout_.geometry.marks)
+        if (mark.series == series && mark.sample == sample) return mark;
+      return {};
+    }
     const auto& p = model_.series[series][sample];
     if (p.gap || p.x < model_.x.min || p.x > model_.x.max) return {};
     const auto options = SeriesAt(C(), series);
@@ -971,14 +976,17 @@ std::shared_ptr<const Presentation> ResolvePresentation(
     auto area_color = color;
     area_color.alpha *= 0.28F;
     const auto kind = SeriesAt(c, out->marks.size()).kind;
-    MarkStyle style{.fill = kind == Kind::Area ? Brush(area_color) : Brush(color), .stroke = color};
+    MarkStyle style{.fill = kind == Kind::Area || c.radar ? Brush(area_color) : Brush(color), .stroke = color};
     style.marker.shape = static_cast<ChartMarkerShape>((StableHash(e.key) / palette.size()) % 5);
-    style.marker.visible = kind == Kind::Scatter;
+    style.marker.visible = kind == Kind::Scatter || c.radar.has_value();
     style.marker.area = 36.0F;
     style.marker.stroke_style = StrokeStyle{.width = 1.0F};
     // Apply theme, component and keyed overrides in order; the plot and legend consume this same final style.
     switch (kind) {
-      case Kind::Line: Merge(style, charts.line); break;
+      case Kind::Line:
+        if (c.radar) Merge(style, charts.radar);
+        else Merge(style, charts.line);
+        break;
       case Kind::Area: Merge(style, charts.area); break;
       case Kind::Bar: Merge(style, charts.bar); break;
       case Kind::Scatter: Merge(style, charts.scatter); break;
@@ -1008,6 +1016,11 @@ CartesianSurfaceLayout LayoutCartesianSurface(
   if (bounds.IsEmpty()) return out;
   const auto& c = *p.config;
   const bool horizontal = c.kind == Kind::Bar && c.orientation == ChartOrientation::Horizontal;
+  if (c.radar) {
+    out.y_ticks = Ticks(c.y, model.y, std::min(bounds.width, bounds.height) / 2, p, false, measurer);
+    LayoutRadar(p, model, out, measurer);
+    return out;
+  }
   const auto& horizontal_axis = horizontal ? c.y : c.x;
   const auto& vertical_axis = horizontal ? c.x : c.y;
   out.x_ticks = Ticks(horizontal_axis, horizontal ? model.y : model.x, bounds.width, p, !horizontal, measurer);
@@ -1087,6 +1100,14 @@ void PaintCartesianSurface(PaintContext& paint, const Presentation& p, const Mod
   ClipGuard clip(paint, bounds);
   paint.DrawRect(plot, *p.style.background);
   const bool horizontal = c.kind == Kind::Bar && c.orientation == ChartOrientation::Horizontal;
+  if (c.radar) {
+    PaintRadarAxes(paint, p, layout);
+    PaintCartesianMarks(paint, p, layout.geometry, opacity);
+    PaintCartesianDataLabels(paint, p, layout, opacity, measurer);
+    if (!model.count) paint.DrawText(plot, p.empty_label, *p.style.axis.text,
+        {.shaping = p.shaping, .align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
+    return;
+  }
   const auto& xa = horizontal ? c.y : c.x;
   const auto& ya = horizontal ? c.x : c.y;
   const StrokeStyle stroke{.width = *p.style.axis.width};

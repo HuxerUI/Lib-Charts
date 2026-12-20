@@ -105,7 +105,7 @@ struct PieConfig : SectorSpec {
   ChartAccessibilityOptions accessibility;
 };
 
-using SeriesStyle = std::variant<LineChartStyle, AreaChartStyle, BarChartStyle, ScatterChartStyle>;
+using SeriesStyle = std::variant<LineChartStyle, AreaChartStyle, BarChartStyle, ScatterChartStyle, RadarChartStyle>;
 
 /// Per-series geometry options for heterogeneous categorical data.
 struct SeriesLayout {
@@ -121,8 +121,20 @@ struct SeriesLayout {
   bool operator==(const SeriesLayout&) const = default;
 };
 
+/// Radial projection settings for categorized radar series.
+struct RadarOptions {
+  /// Ring shape.
+  RadarGridShape grid;
+  /// First spoke rotation in degrees.
+  float angle;
+
+  bool operator==(const RadarOptions&) const = default;
+};
+
 /// Common Cartesian drawing inputs after axis inference and chart-specific defaults.
 struct Config {
+  /// Present for series projected onto spokes.
+  std::optional<RadarOptions> radar;
   /// Analysis and reference annotations in input order.
   std::vector<ChartOverlay> overlays;
   /// Optional second value axis shared by all right-bound series.
@@ -173,6 +185,8 @@ struct ViewConfig : Config {
 };
 
 Config MakeConfig(ComboChartSpec&& spec);
+
+Config MakeConfig(RadarChartSpec&& spec);
 
 Config MakeConfig(LineChartSpec&& spec);
 
@@ -544,6 +558,11 @@ std::shared_ptr<const Presentation> ResolvePresentation(
 CartesianSurfaceLayout LayoutCartesianSurface(
     const Presentation& presentation, const Model& model, Rect bounds,
     TextMeasurer* measurer, std::span<const ChartDatumIdentity> pinned = {});
+
+void LayoutRadar(const Presentation& presentation, const Model& model, CartesianSurfaceLayout& layout,
+                 TextMeasurer* measurer);
+
+void PaintRadarAxes(PaintContext& paint, const Presentation& presentation, const CartesianSurfaceLayout& layout);
 
 void PaintCartesianSurface(
     PaintContext& paint, const Presentation& presentation, const Model& model,

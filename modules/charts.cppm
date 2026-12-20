@@ -88,6 +88,10 @@ export namespace huxerui {
     using huxerui::PolarAreaChartSpec;
     using huxerui::PolarAreaChartStyle;
     using huxerui::PolarAreaScale;
+    using huxerui::RadarChart;
+    using huxerui::RadarChartSpec;
+    using huxerui::RadarChartStyle;
+    using huxerui::RadarGridShape;
     using huxerui::ScatterChart;
     using huxerui::ScatterChartData;
     using huxerui::ScatterChartSpec;

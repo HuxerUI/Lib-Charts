@@ -131,6 +131,18 @@ void PolarTests() {
   Reject([&] { Discard(ChartPainter(spec)); });
 }
 
+void RadarTests() {
+  const CategoryChartData data({{"a", "A"}, {"b", "B"}, {"c", "C"}}, {
+    CategorySeries("s", "Series", {{"a", "a", 10}, {"c", "c", 5}})});
+  const auto c = std::make_shared<const Config>(MakeConfig(RadarChartSpec{.data = data}));
+  const auto p = ResolvePresentation(c, {}, {}, {}, "");
+  const auto layout = LayoutCartesianSurface(*p, BuildModel(*c), {0, 0, 320, 240}, nullptr);
+  Check(layout.geometry.marks.size() == 2 && layout.geometry.contours[0].fill.IsEmpty(), "Radar preserves gaps");
+  Check(layout.geometry.contours[0].segments.size() == 1, "Radar seam joins adjacent dimensions");
+  Check(Hit(layout.geometry, layout.geometry.marks[1].point, 2) == 1, "Radar hit");
+  Reject([&] { Discard(ChartPainter(RadarChartSpec{.radius_axis = ChartAxis::Category()})); });
+}
+
 void DataTests() {
   Reject([] { XYChartData({XYSeries("s", "S", {{"a", 1, 2}, {"b", 1, 3}})}); });
   Reject([] { XYChartData({XYSeries("s", "S", {{"a", 0, 2}, {"a", 1, 3}})}); });
@@ -1868,6 +1880,7 @@ int main() {
     OverlayTests();
     SliceTests();
     PolarTests();
+    RadarTests();
     DataTests();
     GeometryTests();
     ProjectionTests();

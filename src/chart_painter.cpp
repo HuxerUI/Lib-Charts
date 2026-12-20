@@ -245,6 +245,9 @@ ChartPainter::ChartPainter(ComboChartSpec spec)
 ChartPainter::ChartPainter(PolarAreaChartSpec spec)
     : impl_(std::make_shared<const Impl>(charts_detail::MakePolarSpec(std::move(spec)))) {}
 
+ChartPainter::ChartPainter(RadarChartSpec spec)
+    : impl_(std::make_shared<const Impl>(charts_detail::MakeConfig(std::move(spec)))) {}
+
 ChartPainter::ChartPainter(PieChartSpec spec)
     : impl_(std::make_shared<const Impl>(charts_detail::SectorSpec{std::move(spec)})) {}
 

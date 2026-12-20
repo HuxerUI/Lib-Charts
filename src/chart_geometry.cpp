@@ -419,6 +419,7 @@ void ValidateConfig(const Config& c) {
   Require(!Access::Category(c.y), "Chart value axis must be numeric");
   Require(!Access::Base(c.y) || (c.kind != Kind::Bar && !Stacked(c) && (c.kind != Kind::Area || c.baseline > 0)),
           "Logarithmic values cannot use a zero or negative baseline");
+  if (c.radar) Require(std::isfinite(c.radar->angle), "Radar start angle must be finite");
   Require(std::isfinite(c.baseline), "Area baseline must be finite");
   Require(!(c.kind == Kind::Area && Stacked(c) && c.interpolation == ChartInterpolation::Monotone),
           "Stacked areas support linear and step interpolation, not monotone interpolation");
@@ -439,7 +440,7 @@ void ValidateConfig(const Config& c) {
 
 // Only data-space changes invalidate domains and stacks. Sampling, orientation and styling belong to later stages.
 bool SameModel(const Config& a, const Config& b) {
-  return a.data == b.data && a.overlays == b.overlays && a.series == b.series && a.secondary.has_value() == b.secondary.has_value() &&
+  return a.data == b.data && a.radar == b.radar && a.overlays == b.overlays && a.series == b.series && a.secondary.has_value() == b.secondary.has_value() &&
          (!a.secondary || Access::SameScale(*a.secondary, *b.secondary)) && a.kind == b.kind && a.area_mode == b.area_mode && a.bar_mode == b.bar_mode &&
          a.baseline == b.baseline && Access::SameScale(a.x, b.x) && Access::SameScale(a.y, b.y);
 }

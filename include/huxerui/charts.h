@@ -23,6 +23,7 @@
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <type_traits>
 #include <variant>
 #include <vector>
 
@@ -158,6 +159,8 @@ struct ScatterDatum {
   std::optional<double> magnitude;
   bool operator==(const ScatterDatum&) const = default;
 };
+
+class RadarChart;
 
 namespace charts_detail {
 /// @cond HUXERUI_CHARTS_INTERNAL
@@ -648,6 +651,28 @@ struct PieChartStyle {
   bool operator==(const PieChartStyle&) const = default;
 };
 
+/// Shape of concentric grid lines in a radar plot.
+enum class RadarGridShape {
+  /// Join points on neighboring spokes.
+  Polygon,
+  /// Draw circles about the common center.
+  Circle
+};
+
+/// Paint overrides for one radar polygon and its vertices.
+struct RadarChartStyle {
+  /// Interior of a complete polygon.
+  std::optional<Brush> fill;
+  /// Polyline along the observations.
+  std::optional<Brush> stroke;
+  /// Outline width and join settings.
+  std::optional<StrokeStyle> stroke_style;
+  /// Point shape and paint.
+  ChartMarkerStyle marker;
+
+  bool operator==(const RadarChartStyle&) const = default;
+};
+
 /// Equal-angle sectors can encode values by area or by radius.
 enum class PolarAreaScale {
   /// Square-root radius so the area is proportional to the value.
@@ -698,6 +723,8 @@ struct ChartTheme {
   /// Optional series-color palette. Empty derives colors from SDK theme tokens.
   /// Selection is deterministic by stable series key, but a finite palette cannot guarantee unique colors.
   std::vector<Color> palette;
+  /// Theme defaults for radar series.
+  RadarChartStyle radar;
   /// Theme defaults for equal-angle sectors.
   PolarAreaChartStyle polar_area;
   /// Supplies the fallback value required by the SDK typed Environment contract.
@@ -1242,6 +1269,30 @@ struct PieChartSpec {
   float start_angle = -90.0F;
 };
 
+/// Multiple series on shared radial spokes. An absent sample leaves a gap in the outline.
+struct RadarChartSpec {
+  /// Ordered categories define the dimensions around the circle.
+  CategoryChartData data{};
+  /// Optional heading.
+  StringVariant title;
+  /// Shared numeric scale from center to edge.
+  ChartAxis radius_axis = ChartAxis::Linear().IncludeZero();
+  /// Shape of concentric grid rings.
+  RadarGridShape grid_shape = RadarGridShape::Polygon;
+  /// Clockwise angle of the first spoke from positive x, in degrees.
+  float start_angle = -90.0F;
+  /// Shared background, grid and typography.
+  ChartStyle appearance;
+  /// Common polygon appearance.
+  RadarChartStyle style;
+  /// Overrides by stable series key.
+  std::unordered_map<std::string, RadarChartStyle> series_styles;
+  /// Series visibility and placement.
+  ChartLegendOptions legend;
+  /// Optional labels next to vertices.
+  ChartDataLabelOptions data_labels;
+};
+
 /// Equal-angle sectors scaled by a nonnegative numeric value.
 struct PolarAreaChartSpec {
   /// Stable slice keys, labels and nonnegative values.
@@ -1347,7 +1398,7 @@ public:
   Derived DataLabels(ChartDataLabelOptions value) &&;
 
   /// Adds one static decoration without changing the data snapshot or axis domain.
-  Derived Overlay(ChartOverlay value) &&;
+  Derived Overlay(ChartOverlay value) && requires (!std::is_same_v<Derived, RadarChart>);
 protected:
   explicit ChartComponent(std::shared_ptr<const ViewConfig> config);
 
@@ -1649,6 +1700,31 @@ public:
   ComboChart AreaMode(huxerui::AreaMode value) &&;
 };
 
+/// Plots categories as equally spaced spokes with a shared numeric scale.
+class RadarChart final : public charts_detail::ChartComponent<RadarChart> {
+public:
+  /// Creates a View with default options for this immutable snapshot.
+  explicit RadarChart(CategoryChartData data);
+
+  /// Shares the static drawing configuration used by ChartPainter.
+  explicit RadarChart(RadarChartSpec spec);
+
+  /// Sets the numeric scale shared by all dimensions.
+  RadarChart RadiusAxis(ChartAxis value) &&;
+
+  /// Selects circular or polygonal rings.
+  RadarChart GridShape(RadarGridShape value) &&;
+
+  /// Sets the clockwise angle of the first spoke in degrees.
+  RadarChart StartAngle(float value) &&;
+
+  /// Sets default paint for all radar series.
+  RadarChart Style(RadarChartStyle value) &&;
+
+  /// Overrides one named series.
+  RadarChart SeriesStyle(std::string key, RadarChartStyle value) &&;
+};
+
 /// Displays nonnegative values as proportional circular slices.
 ///
 /// Slice colors use the chart palette selected by stable datum key. SliceStyle() overrides the paint for
@@ -1825,6 +1901,9 @@ public:
 
   /// Captures an equal-angle sector configuration for repeated painting.
   explicit ChartPainter(PolarAreaChartSpec spec);
+
+  /// Captures a validated snapshot for offscreen radar drawing.
+  explicit ChartPainter(RadarChartSpec spec);
 
   /// Creates a reusable pie or donut chart painter.
   /// @param spec Data and visual options captured by value for subsequent Paint() calls.
