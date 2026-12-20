@@ -1596,6 +1596,66 @@ static_assert(!std::is_constructible_v<ChartPainter, const BarChart&>);
 static_assert(!std::is_constructible_v<ChartPainter, const ScatterChart&>);
 static_assert(!std::is_constructible_v<ChartPainter, const PieChart&>);
 
+std::optional<ChartViewport> requested_viewport;
+std::optional<ChartDatumInfo> extension_selection;
+std::vector<ChartTooltipItem> tooltip_items;
+bool show_slices = false;
+
+View ExtensionApp() {
+  if (show_slices) {
+    return FlatTheme {
+      PieChart(PieChartData({{"a", "A", 1}, {"b", "B", 1}}))
+          .Tooltip({.enabled = true})
+          .On<ChartEvents::SelectionRequested>([](const ChartDatumInfo& item) { extension_selection = item; })
+          .With(Frame{.width = 400, .height = 300}),
+    };
+  }
+  return FlatTheme {
+    ComboChart(Categories())
+        .Series("first", BarSeriesOptions{})
+        .Series("second", LineSeriesOptions{.axis = ChartAxisBinding::Secondary})
+        .SecondaryYAxis(ChartAxis::Linear().Formatter([](double n) { return Number(n) + "%"; }))
+        .Legend({.visible = false})
+        .Navigation({.zoom = ChartNavigationAxes::X, .pan = ChartNavigationAxes::X})
+        .Tooltip({.content = [](const ChartTooltipContext& context) {
+          tooltip_items = context.items;
+          return Text(context.position_text);
+        }, .shared = true})
+        .Crosshair({.visible = true})
+        .On<ChartEvents::ViewportRequested>([](const ChartViewport& range) { requested_viewport = range; })
+        .On<ChartEvents::SelectionRequested>([](const ChartDatumInfo& item) { extension_selection = item; })
+        .With(Frame{.width = 400, .height = 300}),
+  };
+}
+
+void ExtensionTests() {
+  for (bool slices : {false, true}) {
+    show_slices = slices;
+    extension_selection.reset();
+    const Application app{ExtensionApp};
+    TestPlatform platform;
+    platform.Start(app);
+    platform.SetWindowMetrics({.viewport = {400, 300}});
+    const auto frame = platform.BuildFrame().semantic_frame;
+    const auto first = std::find_if(frame->nodes.begin(), frame->nodes.end(), [](const auto& node) {
+      return node.selected.has_value();
+    });
+    Check(first != frame->nodes.end(), "Interactive marks expose semantic children");
+    Check(platform.PerformSemanticAction(first->id, {SemanticActionKind::Activate}), "Semantic chart activation");
+    platform.BuildFrame();
+    Check(extension_selection.has_value(), "Selection reaches the current chart handler");
+    if (slices) {
+      Check(extension_selection->identity == ChartDatumIdentity{"", "a"} &&
+            std::get<ChartSliceValue>(extension_selection->value).share == 0.5, "Pie identity and share");
+    } else {
+      Check(tooltip_items.size() == 2 && tooltip_items[1].value_text == "30%", "Shared tooltip respects secondary scale");
+      platform.HandleScrollInput({.position = {180, 130}, .delta_y = -80});
+      Check(requested_viewport && requested_viewport->x.min > 0 && requested_viewport->x.max < 1 &&
+            requested_viewport->y == ChartNumericDomain{}, "Wheel proposes an x-only viewport");
+    }
+  }
+}
+
 void OffscreenPainterTests() {
   /// Recorded drawing operations used to check offscreen output without a window.
   struct CommandSummary {
@@ -1687,6 +1747,48 @@ void OffscreenPainterTests() {
       {"a", -2.0, 3.0, 10.0}, {"b", 1.5, -1.0, 40.0}, {"c", 4.0, 6.0, std::nullopt},
     }),
   });
+  const ChartDataLabelOptions visible_labels{.visible = true};
+  const auto combo = ComboChartSpec{
+      .data = cat_pos,
+      .x_axis = ChartAxis::Category().LabelRotation(-30),
+      .secondary_y_axis = ChartAxis::Linear().Title("Secondary").Ticks({{5, "Override"}})
+          .Formatter([](double value) {
+            if (value == 5) throw std::runtime_error("Explicit label should override formatter");
+            return Number(value);
+          }),
+      .series = {{"alpha", BarSeriesOptions{}}, {"beta", LineSeriesOptions{.axis = ChartAxisBinding::Secondary}}},
+      .overlays = {ChartTrendline{"alpha"}, ChartReferenceLine{.axis = ChartReferenceAxis::SecondaryY, .value = 5},
+                   ChartReferenceBand{.range = {10, 15}}}};
+  const std::vector<ChartPainter> painters{
+    ChartPainter(combo),
+    ChartPainter(RadarChartSpec{.data = cat_pos, .grid_shape = RadarGridShape::Circle, .data_labels = visible_labels}),
+    ChartPainter(PolarAreaChartSpec{.data = PieChartData({{"a", "A", 2}, {"b", "B", 6}}), .data_labels = visible_labels}),
+    ChartPainter(WaterfallChartSpec{.data = WaterfallChartData({{"a", "A", WaterfallStepKind::Change, 3},
+        {"b", "B", WaterfallStepKind::Change, -1}, {"c", "C", WaterfallStepKind::Total}}), .data_labels = visible_labels}),
+    ChartPainter(HistogramChartSpec{.data = HistogramChartData({{"a", 0, 1, 1}, {"b", 1, 3, 2}}),
+                                   .mode = HistogramMode::Density, .data_labels = visible_labels}),
+    ChartPainter(HeatmapChartSpec{.data = HeatmapChartData({{"a", "Row"}}, {{"b", "Column"}}, {{"a", "b", 1}}),
+                                 .data_labels = visible_labels}),
+  };
+  const auto measurer = TextMeasurer::Create();
+  for (const auto& painter : painters) {
+    for (const auto size : {Size{220, 155}, Size{640, 360}}) {
+      Drawing drawing;
+      const Rect bounds{0, 0, size.width, size.height};
+      PaintContext context(drawing, bounds);
+      painter.Paint(context, bounds, {.theme = size.width < 300 ? FlatDarkThemeSpec() : FlatLightThemeSpec(),
+                                     .text_measurer = measurer.get()});
+      context.Finish();
+      const auto summary = inspect(drawing);
+      Check(!summary.texts.empty(), "New charts draw labels and axes");
+      const auto bitmap = drawing.RenderBitmap(size);
+      Check(bitmap.Succeeded() && bitmap->PixelWidth() == size.width && bitmap->PixelHeight() == size.height,
+            "Charts should rasterize without a mounted View");
+      const auto pixels = bitmap->Pixels();
+      Check(std::any_of(pixels.begin(), pixels.end(), [](std::byte b) { return b != std::byte{}; }), "Nonempty bitmap");
+    }
+  }
+
   const auto pie_data = PieChartData({{"up", "Upload", 72.0}, {"down", "Download", 28.0}});
 
   {
@@ -1964,6 +2066,7 @@ int main() {
     PieStyleValidationTests();
     ControlledTests();
     ScatterNavigationTests();
+    ExtensionTests();
     OffscreenPainterTests();
     std::cout << checks << " checks passed\n";
     return 0;
