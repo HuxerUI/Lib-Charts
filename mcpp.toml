@@ -3,7 +3,7 @@ namespace   = "huxerui"
 name        = "charts"
 version     = "0.1.1"
 standard    = "c++23"
-description = "HuxerUI declarative charts library (line, area, bar, scatter, and pie charts)"
+description = "Interactive and offscreen Cartesian, radial and statistical charts for HuxerUI"
 license     = "MIT"
 repo        = "https://github.com/HuxerUI/Lib-Charts"
 

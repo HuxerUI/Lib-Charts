@@ -221,7 +221,7 @@ private:
 /// A named, ordered numeric series shared by LineChart and AreaChart.
 /// @see XYDatum, XYChartData
 using XYSeries = charts_detail::Series<XYDatum>;
-/// A named category/value series shared by LineChart, AreaChart and BarChart.
+/// A category/value series for line, area, bar, combo and radar charts.
 /// Sample input order is retained, while CategoryChartData determines plotting order.
 /// @see CategoryDatum, CategoryChartData
 using CategorySeries = charts_detail::Series<CategoryDatum>;
@@ -262,7 +262,7 @@ private:
   std::shared_ptr<const charts_detail::Data> data_;
   friend struct charts_detail::Access;
 };
-/// Holds an immutable category table and series for category lines, areas and bars.
+/// Holds an immutable category table and series for line, area, bar, combo and radar charts.
 ///
 /// Categories are the single authoritative plotting order. Snapshot validation rejects invalid/duplicate keys,
 /// unknown categories, multiple data for one series/category and nonfinite values with std::invalid_argument.
@@ -329,7 +329,7 @@ private:
   friend struct charts_detail::Access;
 };
 
-/// Stores one finite, nonnegative value displayed as a PieChart slice.
+/// Stores one finite, nonnegative value for a pie or polar area sector.
 struct PieDatum {
   /// Nonempty stable identifier, unique within the chart snapshot.
   std::string key;
@@ -342,11 +342,11 @@ struct PieDatum {
   bool operator==(const PieDatum&) const = default;
 };
 
-/// Owns an immutable snapshot of values displayed by PieChart.
+/// Owns an immutable snapshot shared by PieChart and PolarAreaChart.
 ///
-/// Datum keys must be nonempty and unique. Values must be finite and nonnegative. An empty snapshot renders
-/// the chart's neutral empty state. An all-zero snapshot paints equally sized slices for the declared entries,
-/// while percentages remain zero. Positive values are normalized without overflowing their sum.
+/// Datum keys must be nonempty and unique. Values must be finite and nonnegative. PieChart paints equal
+/// placeholders for an all-zero snapshot, with all shares set to zero. PolarAreaChart assigns equal angles
+/// and maps each value to a radius. Hidden entries are excluded from both layouts and share calculations.
 /// @code
 /// PieChartData data({{"upload", "Upload", 72.0}, {"download", "Download", 28.0}});
 /// @endcode
@@ -516,10 +516,10 @@ struct ChartTick {
 /// An empty function restores the default formatter when passed to ChartAxis::Formatter().
 using ChartTickFormatter = std::function<std::string(double)>;
 
-/// Configures a linear or categorical axis independently of its screen orientation.
+/// Configures a linear, logarithmic, UTC time or category axis independently of screen orientation.
 ///
 /// The default axis is linear with automatic range, suggested tick count six, and visible line, labels and grid.
-/// Empty numeric data uses [0, 1]; constant numeric domains expand deterministically. Hidden series do not affect
+/// Empty linear data uses [0, 1]. Constant numeric domains expand deterministically. Hidden series do not affect
 /// automatic ranges. A category axis uses the snapshot's category table, never a second label/order collection.
 /// @code
 /// auto axis = ChartAxis::Linear()
@@ -534,7 +534,7 @@ public:
   /// @return A linear axis with automatic range and no forced zero inclusion.
   static ChartAxis Linear();
 
-  /// Creates an axis whose categories and labels come from CategoryChartData.
+  /// Creates an axis whose ordered categories and labels come from the data snapshot.
   /// @return A categorical axis with visible line, labels and grid.
   static ChartAxis Category();
 
@@ -544,25 +544,25 @@ public:
   /// Creates a positive logarithmic scale. The finite base must exceed one.
   static ChartAxis Logarithmic(double base = 10.0);
 
-  /// Rounds automatic numeric ranges and chooses readable intervals. Explicit bounds stay exact.
+  /// Rounds automatic linear or logarithmic bounds. Explicit and time bounds stay exact.
   ChartAxis Nice(bool value = true) &&;
 
   /// Reverses the displayed scale while preserving data order and identity.
   ChartAxis Reversed(bool value = true) &&;
 
-  /// Rotates tick labels clockwise in degrees about their centers.
+  /// Rotates Cartesian tick labels clockwise in degrees about their centers.
   ChartAxis LabelRotation(float degrees) &&;
 
   /// Replaces automatic range calculation with an explicit numeric interval.
   /// @param value Finite, strictly increasing endpoints in data units.
   /// @return The updated axis value for further fluent configuration.
-  /// @throws std::invalid_argument if this is a category axis or value has invalid endpoints.
+  /// @throws std::invalid_argument if the scale is categorical or the range is invalid for the scale.
   ChartAxis Domain(ChartNumericDomain value) &&;
 
   /// Requests zero inclusion when deriving an automatic linear range; explicit domains take precedence.
   /// @param value True to include zero, false to remove this additional range request.
   /// @return The updated axis. A bar/area baseline can still contribute zero independently of this flag.
-  /// @throws std::invalid_argument if this is a category axis.
+  /// @throws std::invalid_argument if the scale is not linear.
   ChartAxis IncludeZero(bool value = true) &&;
 
   /// Sets a suggested upper budget for automatic ticks or category labels.
@@ -916,9 +916,9 @@ struct ChartTheme {
 /// Identifies a datum independently of current vector positions, rendered samples or translated labels.
 /// Keep this value in application State when controlling selection across snapshot updates.
 struct ChartDatumIdentity {
-  /// Stable key of the owning series.
+  /// Stable series key or heatmap row key. Empty for sectors, waterfall steps and histogram bins.
   std::string series_key;
-  /// Stable datum key within that series; not necessarily equal to its category key.
+  /// Stable datum key, including the column key for a heatmap cell.
   std::string datum_key;
   bool operator==(const ChartDatumIdentity&) const = default;
 };
@@ -1010,7 +1010,7 @@ struct ChartDatumInfo {
   ChartDatumIdentity identity;
   /// Zero-based series position in the original snapshot, including hidden series in the indexing scheme.
   std::size_t series_index = 0;
-  /// Zero-based position in the series' original input array, before category ordering or display sampling.
+  /// Zero-based position in the original series, slice, step, bin or cell input array before display sampling.
   std::size_t datum_index = 0;
   /// Original typed business values; no display-coordinate or stacked-boundary substitution is performed.
   ChartDatumValue value;
@@ -1116,10 +1116,8 @@ struct ChartEvents {
   /// Proposes a normalized viewport without mutating application state.
   struct ViewportRequested : Event<void(const ChartViewport&)> {};
 
-
   /// Requests a new snapshot through PieChartData::WithSliceVisible().
   struct SliceVisibilityRequested : Event<void(const ChartSliceVisibilityRequest&)> {};
-
 
   /// Requests selection after a successful primary activation, Enter/Space or semantic activation.
   /// The callback receives const ChartDatumInfo& and returns void; application State remains authoritative.
@@ -1137,7 +1135,7 @@ struct ChartEvents {
 
 /// Optional number alongside a slice legend entry.
 enum class ChartLegendValue {
-  /// Preserve the chart's default (percentage for pies, names for series).
+  /// Use percentages for sectors and names for series.
   Auto,
   /// Show names alone.
   None,
@@ -1151,7 +1149,7 @@ enum class ChartLegendValue {
 struct ChartLegendOptions {
   /// Whether to include the legend in layout; defaults to true, including for a single series.
   bool visible = true;
-  /// Whether activating an entry emits ChartEvents::SeriesVisibilityRequested; defaults to true.
+  /// Whether activation emits SeriesVisibilityRequested or SliceVisibilityRequested. Ignored for color ramps.
   /// Visibility still changes only when the application supplies an updated snapshot.
   bool interactive = true;
   /// Position outside the plotting surface; defaults to Bottom.
@@ -1177,9 +1175,9 @@ struct ChartTooltipContext {
   ChartDatumInfo datum;
   /// Owning series label resolved in the chart's current resource environment.
   std::string series_label;
-  /// Resolved category label or formatted numeric x value.
+  /// Resolved category, sector name, histogram interval or formatted x coordinate.
   std::string position_text;
-  /// Formatted original y/value, with optional scatter magnitude and percent-stack percentage appended.
+  /// Formatted value with chart-specific details such as a slice share, balance or scatter magnitude.
   /// Inspect datum.value when custom content needs independently formatted numeric fields.
   std::string value_text;
   /// Visible observations at the same category or exact x. Empty for individual popups.
@@ -1208,7 +1206,7 @@ struct ChartTooltipOptions {
   bool enabled = true;
   /// Optional custom content factory. Empty uses the chart's standard content and the SDK TooltipStyle.
   ChartTooltipFactory content;
-  /// Include all visible series at the hovered x coordinate or category in the popup.
+  /// Include visible series sharing the exact x or category. Sectors and heatmap cells use individual popups.
   bool shared = false;
 };
 /// Configures retained data-update animation without per-frame composition or State writes.
@@ -1225,12 +1223,12 @@ struct ChartAnimationOptions {
 /// Configures the chart surface's accessible summary and bounded virtual data children.
 /// Detailed, exhaustive data-table access remains an application responsibility for large datasets.
 struct ChartAccessibilityOptions {
-  /// Literal or generated localized summary. Empty uses the visible actionable datum count or empty-data message.
+  /// Literal or localized summary. Empty uses the data count, a summary of visible sectors or the empty message.
   /// Representative scatter mode additionally identifies its display reduction in the generated semantic summary.
   StringVariant summary;
   /// Maximum virtual datum children in [1, 512], default 64; excludes ordinary title/legend Views.
-  /// Controlled selection and keyboard cursor have priority within this budget. Invalid limits are rejected
-  /// with std::invalid_argument when the chart is composed.
+  /// Cartesian charts prioritize selection and keyboard focus. Sectors follow the visible input order.
+  /// Invalid limits are rejected with std::invalid_argument when the chart is composed.
   std::size_t max_data_nodes = 64;
   bool operator==(const ChartAccessibilityOptions&) const = default;
 };
@@ -1253,7 +1251,7 @@ enum class ChartLabelPosition {
 
 /// Source of the default label text. A custom formatter always receives the original value.
 enum class ChartLabelValue {
-  /// Use percentages for pies and percentage stacks, original values elsewhere.
+  /// Use percentages for pies and percentage stacks, displayed bin heights for histograms and raw values elsewhere.
   Auto,
   /// Display the original number.
   Raw,
@@ -1261,7 +1259,7 @@ enum class ChartLabelValue {
   Percentage
 };
 
-/// Controls value labels on Cartesian marks and pie slices. Both Views and ChartPainter use these options.
+/// Controls labels on marks, cells and sectors in both Views and ChartPainter.
 struct ChartDataLabelOptions {
   /// Enables labels where the available space permits. Hidden by default.
   bool visible = false;
@@ -1269,8 +1267,8 @@ struct ChartDataLabelOptions {
   /// Returning an empty string hides that label. Without a formatter, percentage stacks and pies
   /// show percentages. Other charts use the value axis formatter or the default number format.
   ChartTickFormatter formatter;
-  /// Overrides the entire label style. By default Cartesian labels inherit the axis text style,
-  /// and pie labels use a size and contrast color derived from the slice.
+  /// Overrides the entire label style. Most marks inherit the axis text style. Heatmap cells and
+  /// sector interiors select contrasting text automatically.
   std::optional<TextStyle> text;
   /// Preferred mark-relative placement.
   ChartLabelPosition position = ChartLabelPosition::Auto;
@@ -1364,7 +1362,7 @@ struct LineChartSpec {
   StringVariant title;
   /// Horizontal scale. Unset selects a linear axis for XYChartData or a category axis for CategoryChartData.
   std::optional<ChartAxis> x_axis;
-  /// Linear value axis. Its automatic domain follows the visible samples.
+  /// Numeric value axis. Its automatic domain follows the visible samples.
   ChartAxis y_axis = ChartAxis::Linear();
   /// How adjacent samples are connected. Missing values break the contour.
   ChartInterpolation interpolation = ChartInterpolation::Linear;
@@ -1395,7 +1393,7 @@ struct AreaChartSpec {
   StringVariant title;
   /// Horizontal scale. Unset selects a linear axis for XYChartData or a category axis for CategoryChartData.
   std::optional<ChartAxis> x_axis;
-  /// Linear value axis. Automatic bounds include zero by default.
+  /// Value axis. A logarithmic scale requires unstacked areas with a positive baseline.
   ChartAxis y_axis = ChartAxis::Linear().IncludeZero();
   /// Stacked numeric series require a shared x grid. Percentage stacks require nonnegative values.
   AreaMode mode = AreaMode::Unstacked;
@@ -1457,9 +1455,9 @@ struct ScatterChartSpec {
   ScatterChartData data{};
   /// Title above the chart. Empty text reserves no title space.
   StringVariant title;
-  /// Linear scale for horizontal coordinates.
+  /// Horizontal numeric or time scale.
   ChartAxis x_axis = ChartAxis::Linear();
-  /// Linear scale for vertical coordinates.
+  /// Vertical numeric or time scale.
   ChartAxis y_axis = ChartAxis::Linear();
   /// Maps magnitudes to marker areas in square DIPs. Points without a magnitude use the marker style.
   ScatterSizeScale size_scale;
@@ -1553,7 +1551,7 @@ struct ComboChartSpec {
 };
 
 /// Describes a pie or donut for PieChart or ChartPainter. Only the chart-wide style controls geometry.
-/// Slice overrides are keyed by PieDatum::key. The optional legend is informational.
+/// Slice overrides and visibility requests use PieDatum::key.
 struct PieChartSpec {
   /// Nonnegative values in slice order. An all-zero snapshot uses equal slices with zero shares.
   PieChartData data{};
@@ -1565,9 +1563,9 @@ struct PieChartSpec {
   PieChartStyle style;
   /// Fill and outline overrides by existing datum key. Per-slice geometry overrides are invalid.
   std::unordered_map<std::string, PieChartStyle> slice_styles;
-  /// Informational slice legend, hidden by default. The interactive flag has no effect.
+  /// Hidden by default. Interactive entries emit SliceVisibilityRequested on the View.
   ChartLegendOptions legend{.visible = false, .interactive = false, .placement = ChartLegendPlacement::End};
-  /// Optional labels inside slices with enough room. The default format shows rounded percentages.
+  /// Optional inside or outside labels. The default format shows rounded percentages.
   ChartDataLabelOptions data_labels;
   /// Initial angle measured clockwise from the positive x direction, in degrees.
   float start_angle = -90.0F;
@@ -1707,8 +1705,8 @@ struct ChartPaintOptions {
   /// and scale into bounds via PaintContext::PushTransform(), preserving proportions across
   /// thumbnails, zoomed document canvases, and print DPIs.
   float scale = 1.0F;
-  /// Borrowed measurer for title, legend and Cartesian text layout. A null pointer selects
-  /// deterministic estimates. Pie slice labels always use estimated metrics.
+  /// Borrowed measurer for titles, legends, axes and data labels, including sector labels.
+  /// A null pointer selects deterministic estimates.
   TextMeasurer* text_measurer = nullptr;
   /// Text shaping hints (locale and base direction).
   TextShapingOptions shaping;
@@ -1717,10 +1715,9 @@ struct ChartPaintOptions {
 };
 
 namespace charts_detail {
-/// Supplies the common fluent API inherited by Cartesian chart components.
+/// Supplies the common fluent API for Cartesian and radar Views.
 ///
-/// Construct LineChart, AreaChart, BarChart or ScatterChart rather than this implementation base. Fluent methods
-/// return the concrete component and preserve independent declaration values; they do not mutate mounted state.
+/// Each fluent method returns a new declaration of the concrete chart type and preserves earlier declarations.
 /// @tparam Derived The concrete chart View type whose fluent return type is preserved.
 template <class Derived> class ChartComponent : public View {
 public:
@@ -1832,7 +1829,7 @@ public:
   LineChart XAxis(ChartAxis value) &&;
 
   /// Configures the numeric value axis.
-  /// @param value A linear axis, including optional range, ticks, formatter and title.
+  /// @param value A numeric or time scale, including optional range, ticks, formatter and title.
   /// @return The updated line-chart declaration.
   /// @throws std::invalid_argument during composition if value is categorical.
   LineChart YAxis(ChartAxis value) &&;
@@ -1893,7 +1890,7 @@ public:
   AreaChart XAxis(ChartAxis value) &&;
 
   /// Configures the numeric value axis used by the displayed area boundaries.
-  /// @param value A linear axis. Without an explicit domain, percent stacks use [0, 1].
+  /// @param value A numeric scale. Logarithmic areas need a positive baseline. Percent stacks default to [0, 1].
   /// @return The updated area-chart declaration.
   /// @throws std::invalid_argument during composition if value is categorical.
   AreaChart YAxis(ChartAxis value) &&;
@@ -1966,7 +1963,7 @@ public:
   /// Configures the axis that locates categories, regardless of screen orientation.
   /// @param value A category axis using the snapshot's category table and labels.
   /// @return The updated bar-chart declaration.
-  /// @throws std::invalid_argument during composition if value is linear.
+  /// @throws std::invalid_argument during composition if value is not categorical.
   BarChart CategoryAxis(ChartAxis value) &&;
 
   /// Configures the numeric axis along which columns/bars extend.
@@ -2184,7 +2181,7 @@ public:
 /// Displays nonnegative values as proportional circular slices.
 ///
 /// Slice colors use the chart palette selected by stable datum key. SliceStyle() overrides the paint for
-/// individual keys. DataLabels() enables value or percentage labels inside slices with enough room.
+/// individual keys. DataLabels() enables values or percentages inside or outside the slices.
 /// Set the component's height with Frame, including space for an optional title. A slice is identified by
 /// its datum key with an empty series key. Rounded donuts additionally animate the active slice.
 /// @code
@@ -2215,7 +2212,7 @@ public:
 
   /// Overrides the generated semantic summary for assistive technology.
   /// @param value ChartAccessibilityOptions::summary; an empty value uses the generated datum labels and shares.
-  /// max_data_nodes does not apply because the pie is exposed as one summarized image.
+  /// max_data_nodes limits the number of accessible slice children.
   /// @return The updated pie-chart declaration.
   PieChart Accessibility(ChartAccessibilityOptions value) &&;
 
@@ -2250,7 +2247,7 @@ public:
   /// @return The updated pie-chart declaration.
   PieChart Legend(ChartLegendOptions value) &&;
 
-  /// Configures optional per-slice value or percentage labels drawn inside sufficiently large slices.
+  /// Configures inside or outside slice labels and optional leader lines.
   /// @param value Visibility, optional value formatter, and optional text style.
   /// @return The updated pie-chart declaration.
   PieChart DataLabels(ChartDataLabelOptions value) &&;
@@ -2300,7 +2297,7 @@ public:
   /// Controls selection by slice key.
   PolarAreaChart Selection(std::optional<ChartDatumIdentity> value) &&;
 
-  /// Configures hover and keyboard details.
+  /// Enables hover and keyboard details. Disabled by default.
   PolarAreaChart Tooltip(ChartTooltipOptions value) &&;
 
   /// Controls transitions between data snapshots.

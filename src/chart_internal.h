@@ -113,7 +113,7 @@ struct PieConfig : SectorSpec {
   ChartTooltipOptions tooltip{.enabled = false};
   /// Animation applied to updated sector data.
   ChartAnimationOptions animation;
-  /// Provides a summary for the single image exposed to assistive technology.
+  /// Provides the sector summary and the budget for accessible children.
   ChartAccessibilityOptions accessibility;
 };
 

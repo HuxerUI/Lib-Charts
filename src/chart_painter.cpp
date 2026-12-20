@@ -19,11 +19,11 @@ struct ChartPainter::Impl {
     charts_detail::ValidatePieConfig(*pie);
   }
 
-  /// Normalized input for line, area, bar and scatter charts.
+  /// Normalized input for Cartesian and radar charts.
   std::shared_ptr<const charts_detail::Config> cartesian;
   /// Validated data ranges and stack values reused across Cartesian layouts.
   std::optional<charts_detail::Model> model;
-  /// Validated pie specification. Its themed slices are resolved for each paint.
+  /// Validated pie or polar area specification. Themed sectors are resolved for each paint.
   std::shared_ptr<const charts_detail::SectorSpec> pie;
 };
 

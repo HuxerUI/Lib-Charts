@@ -10,7 +10,13 @@ Charts for HuxerUI applications, with tooltips, interactive legends, selection, 
 | `AreaChart` | Filled areas, stacked areas and percentage stacks |
 | `BarChart` | Vertical or horizontal bars, grouped or stacked |
 | `ScatterChart` | Scatter plots and bubble charts |
+| `ComboChart` | Columns, lines and areas on shared categories with independent left and right value scales |
+| `WaterfallChart` | Signed changes, stage subtotals, running totals and connectors |
+| `HistogramChart` | Automatic or custom bins, weighted intervals, probability and density |
+| `HeatmapChart` | Sparse row and column data, color stops, cell labels and a continuous legend |
 | `PieChart` | Solid pies, donuts and rounded donuts with animated hover feedback |
+| `PolarAreaChart` | Equal angles with area- or radius-proportional sectors |
+| `RadarChart` | Multiple series on shared spokes with circular or polygonal grids |
 
 ## Installation
 
@@ -19,12 +25,15 @@ Use an installed HuxerUI SDK and a C++20-capable compiler. In a HuxerUI CLI-crea
 ```cmake
 huxerui_use_library(my_app
     TARGET HuxerUI::Charts
-    URL "https://github.com/HuxerUI/Lib-Charts.git"
-    TAG "v0.1.0"
+    PATH "${CMAKE_CURRENT_SOURCE_DIR}/libraries/Lib-Charts"
 )
 ```
 
-Replace `my_app` with the target name in your existing `huxerui_add_app(...)` call. No separate library checkout or initialization is needed.
+Replace `my_app` with the target in your `huxerui_add_app(...)` call and point `PATH`
+at this checkout. For a published revision, replace `PATH` with
+`URL "https://github.com/HuxerUI/Lib-Charts.git"` and `COMMIT "<full commit SHA>"`.
+Use a revision containing the features you need. The C++ module entry point is
+`import huxerui.charts;` for projects configured to use modules.
 
 ## Quick start
 
@@ -78,19 +87,88 @@ View TrafficMix() {
 `PieChart` renders a solid pie by default. Set `inner_radius` for a donut, and
 `rounded_caps` for rounded ends, a center percentage and a 180 ms hover transition
 that honors reduced motion. Use `SliceStyle` to override the paint for a single slice.
-Enable `.Legend({.visible = true})` for a built-in legend and `.DataLabels({.visible = true})`
-for percentages inside slices with enough room.
+Enable `.Legend({.visible = true, .interactive = false})` for a static legend. For
+controlled visibility, handle `ChartEvents::SliceVisibilityRequested` and supply the
+snapshot returned by `WithSliceVisible(request.slice_key, request.visible)`. Enable
+`.Tooltip({.enabled = true})` for hover and keyboard details. Use
+`.DataLabels({.visible = true, .position = ChartLabelPosition::Outside, .leader_lines = true})`
+to move percentages outside the slices. Polar area labels default to raw values.
 
 An empty snapshot keeps a neutral shape with the configured hole. All-zero values
 use equal placeholder slices while their displayed and accessible percentages remain
 zero. With a positive total, zero-valued entries occupy no space. Invalid keys,
 negative or nonfinite values, and invalid styles are rejected.
 
+## Mixed series and axes
+
+Use stable series keys to assign a shape and value axis. Unspecified series use
+lines on the primary axis. Columns and areas stack separately on each value axis.
+
+```cpp
+ComboChartSpec QuarterlyResults() {
+  return {
+    .data = CategoryChartData({{"q1", "Q1"}, {"q2", "Q2"}}, {
+      CategorySeries("revenue", "Revenue", {{"a", "q1", 120}, {"b", "q2", 145}}),
+      CategorySeries("margin", "Margin", {{"a", "q1", 19}, {"b", "q2", 24}}),
+    }),
+    .y_axis = ChartAxis::Linear().Title("Revenue ($k)").Nice(),
+    .secondary_y_axis = ChartAxis::Linear().Domain({0, 40}).Grid(false).Title("Margin (%)"),
+    .series = {
+      {"revenue", BarSeriesOptions{}},
+      {"margin", LineSeriesOptions{.axis = ChartAxisBinding::Secondary}},
+    },
+    .legend = {.interactive = false},
+    .overlays = {ChartReferenceLine{.axis = ChartReferenceAxis::SecondaryY, .value = 20, .label = "Target"}},
+  };
+}
+```
+
+- `ChartAxis::Time()` takes Unix milliseconds and generates UTC labels. Custom formatters receive data values.
+- `ChartAxis::Logarithmic(base)` requires a base greater than one and positive values, ticks and bounds. A log value axis requires a positive baseline for areas and cannot represent zero-based bars or stacks.
+- `.Nice()` rounds automatic linear or logarithmic bounds. Explicit domains stay exact. Use `.Reversed()` to reverse display order and `.LabelRotation(-45)` to rotate Cartesian labels.
+- `ChartTrendline` fits original samples and `ChartMovingAverage` restarts at gaps. Both take a series key. Reference lines and bands use numeric or time coordinates. Overlays leave the domain unchanged. Waterfalls and histograms accept only reference overlays.
+
+## Controlled interaction
+
+Configure gestures on the View and keep the accepted range in application state.
+A viewport contains fractions of the full projected axes in `[0, 1]`, before display
+reversal. Its y interval applies to both value axes. Share one viewport across
+charts with matching domains to link them.
+
+```cpp
+[[huxerui::composable]] View ExploreResults() {
+  const auto range = UseState(ChartViewport{});
+  return ComboChart(QuarterlyResults())
+      .Viewport(range)
+      .Navigation({.zoom = ChartNavigationAxes::X, .pan = ChartNavigationAxes::X})
+      .Tooltip({.shared = true})
+      .Crosshair({.visible = true, .mode = ChartCrosshairMode::X})
+      .On<ChartEvents::ViewportRequested>([range](const ChartViewport& next) { range = next; })
+      .With(Frame{.height = 300.0F});
+}
+```
+
+A shared tooltip lists visible observations at the same category or exact x.
+Selection and visibility requests follow the same controlled pattern. Use
+`ChartDatumInfo::identity` to track a selection across updates. Sectors, waterfall
+steps and bins have an empty series key. Heatmap identity uses row and column keys.
+Exhaustive visitors of `ChartDatumValue` also need cases for `ChartSliceValue`,
+`ChartWaterfallValue`, `ChartHistogramValue` and `ChartHeatmapValue`.
+
+## Choosing a data snapshot
+
+- `RadarChart` uses `CategoryChartData`. A missing dimension breaks the outline and leaves the polygon unfilled.
+- `PolarAreaChart` shares `PieChartData`. The default square-root radius makes sector area proportional to the normalized value. Choose `PolarAreaScale::Radius` for linear radii.
+- `WaterfallChartData` takes signed `Change` steps. Supply zero for computed steps. `Subtotal` measures the change since the previous subtotal or total. `Total` displays the current balance from zero.
+- `HistogramChartData::FromSamples` accepts observations alone, a bin count or explicit edges. The last bin includes its upper edge. Supply ordered `HistogramBin` values directly for weighted data. Event payloads retain the original weights in all display modes.
+- `HeatmapChartData` takes row categories, column categories and populated cells. Omitted pairs remain missing and cannot be selected. A zero is a real observation. Use `ChartColorScale` to share bounds and stops across charts.
+
 ## Offscreen rendering
 
-Use `LineChartSpec`, `AreaChartSpec`, `BarChartSpec`, `ScatterChartSpec` or `PieChartSpec`
-to share data and styling between a View and a `ChartPainter`. Line and area charts infer
-the horizontal axis from the data when `x_axis` is unset.
+Each chart has a corresponding specification, such as `ComboChartSpec` or
+`BarChartSpec`. Use it to share data, styling, overlays and the visible range
+between a View and a `ChartPainter`. Line and area charts infer the horizontal
+axis from the data when `x_axis` is unset.
 
 ```cpp
 BarChartSpec SalesSpec(const CategoryChartData& data) {
@@ -124,8 +202,15 @@ during composition. To measure text with a platform font backend, pass a borrowe
 
 ## Examples and documentation
 
-- [Example gallery](examples/preview/src/app.cpp): Cartesian and pie charts, stacking, selection, interactive legends and animations.
-- [API reference](include/huxerui/charts.h): detailed usage, data requirements, configuration options and examples.
+The [example gallery](examples/preview/src/app.cpp) groups the charts by purpose.
+Choose an example in the sidebar or the compact selector. Linked charts appear
+side by side on wide screens and in tabs in smaller windows. Zoom, selection and
+legend choices are preserved across pages.
+
+From the library root, run `huxerui build windows -e preview --config debug` or
+`huxerui build android -e preview --config debug`. See the
+[public header](include/huxerui/charts.h) for data requirements, defaults and
+event contracts.
 
 ## License
 
