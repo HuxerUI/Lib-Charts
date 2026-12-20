@@ -15,7 +15,7 @@ struct ChartPainter::Impl {
       : cartesian(std::make_shared<const charts_detail::Config>(std::move(config))),
         model(charts_detail::BuildModel(*cartesian)) {}
 
-  explicit Impl(PieChartSpec spec) : pie(std::make_shared<const PieChartSpec>(std::move(spec))) {
+  explicit Impl(charts_detail::SectorSpec spec) : pie(std::make_shared<const charts_detail::SectorSpec>(std::move(spec))) {
     charts_detail::ValidatePieConfig(*pie);
   }
 
@@ -24,7 +24,7 @@ struct ChartPainter::Impl {
   /// Validated data ranges and stack values reused across Cartesian layouts.
   std::optional<charts_detail::Model> model;
   /// Validated pie specification. Its themed slices are resolved for each paint.
-  std::shared_ptr<const PieChartSpec> pie;
+  std::shared_ptr<const charts_detail::SectorSpec> pie;
 };
 
 namespace {
@@ -242,7 +242,11 @@ ChartPainter::ChartPainter(ScatterChartSpec spec)
 ChartPainter::ChartPainter(ComboChartSpec spec)
     : impl_(std::make_shared<const Impl>(charts_detail::MakeConfig(std::move(spec)))) {}
 
-ChartPainter::ChartPainter(PieChartSpec spec) : impl_(std::make_shared<const Impl>(std::move(spec))) {}
+ChartPainter::ChartPainter(PolarAreaChartSpec spec)
+    : impl_(std::make_shared<const Impl>(charts_detail::MakePolarSpec(std::move(spec)))) {}
+
+ChartPainter::ChartPainter(PieChartSpec spec)
+    : impl_(std::make_shared<const Impl>(charts_detail::SectorSpec{std::move(spec)})) {}
 
 void ChartPainter::Paint(PaintContext& paint, Rect bounds, const ChartPaintOptions& options) const {
   Require(std::isfinite(options.scale) && options.scale > 0.0F,

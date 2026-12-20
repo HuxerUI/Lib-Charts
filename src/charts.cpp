@@ -72,6 +72,25 @@ Config MakeConfig(ComboChartSpec&& spec) {
   return c;
 }
 
+PieChartStyle SectorStyle(const PolarAreaChartStyle& style) {
+  return {.fill = style.fill, .stroke = style.stroke, .stroke_style = style.stroke_style};
+}
+
+SectorSpec MakePolarSpec(PolarAreaChartSpec spec) {
+  SectorSpec result;
+  result.data = std::move(spec.data);
+  result.title = std::move(spec.title);
+  result.radius_axis = std::move(spec.radius_axis);
+  result.start_angle = spec.start_angle;
+  result.scale = spec.scale;
+  result.style = SectorStyle(spec.style);
+  result.appearance = std::move(spec.appearance);
+  for (const auto& [key, style] : spec.slice_styles) result.slice_styles.emplace(key, SectorStyle(style));
+  result.legend = spec.legend;
+  result.data_labels = std::move(spec.data_labels);
+  return result;
+}
+
 Config MakeConfig(LineChartSpec&& spec) {
   return CurveConfig(Kind::Line, spec);
 }
@@ -273,9 +292,76 @@ ComboChart ComboChart::AreaMode(huxerui::AreaMode value) && {
   return Change([&](Config& c) { c.area_mode = value; });
 }
 
+PolarAreaChart::PolarAreaChart(PieChartData data) : PolarAreaChart(PolarAreaChartSpec{.data = std::move(data)}) {}
+
+PolarAreaChart::PolarAreaChart(PolarAreaChartSpec spec)
+    : config_(std::make_shared<charts_detail::PieConfig>(charts_detail::MakePolarSpec(std::move(spec)))) {
+  View::operator=(charts_detail::BuildPieChart(config_));
+}
+
+template <class F> PolarAreaChart PolarAreaChart::Change(F&& update) {
+  auto config = std::make_shared<charts_detail::PieConfig>(*config_);
+  update(*config);
+  config_ = config;
+  View::operator=(charts_detail::BuildPieChart(config));
+  return std::move(*this);
+}
+
+PolarAreaChart PolarAreaChart::Title(StringVariant value) && {
+  return Change([&](auto& c) { c.title = std::move(value); });
+}
+
+PolarAreaChart PolarAreaChart::RadiusAxis(ChartAxis value) && {
+  return Change([&](auto& c) { c.radius_axis = std::move(value); });
+}
+
+PolarAreaChart PolarAreaChart::Scale(PolarAreaScale value) && {
+  return Change([&](auto& c) { c.scale = std::move(value); });
+}
+
+PolarAreaChart PolarAreaChart::StartAngle(float value) && {
+  return Change([&](auto& c) { c.start_angle = std::move(value); });
+}
+
+PolarAreaChart PolarAreaChart::Style(PolarAreaChartStyle value) && {
+  return Change([&](auto& c) { c.style = charts_detail::SectorStyle(value); });
+}
+
+PolarAreaChart PolarAreaChart::SliceStyle(std::string key, PolarAreaChartStyle value) && {
+  return Change([&](auto& c) { c.slice_styles[std::move(key)] = charts_detail::SectorStyle(value); });
+}
+
+PolarAreaChart PolarAreaChart::Appearance(ChartStyle value) && {
+  return Change([&](auto& c) { c.appearance = std::move(value); });
+}
+
+PolarAreaChart PolarAreaChart::Legend(ChartLegendOptions value) && {
+  return Change([&](auto& c) { c.legend = std::move(value); });
+}
+
+PolarAreaChart PolarAreaChart::DataLabels(ChartDataLabelOptions value) && {
+  return Change([&](auto& c) { c.data_labels = std::move(value); });
+}
+
+PolarAreaChart PolarAreaChart::Selection(std::optional<ChartDatumIdentity> value) && {
+  return Change([&](auto& c) { c.selection = std::move(value); });
+}
+
+PolarAreaChart PolarAreaChart::Tooltip(ChartTooltipOptions value) && {
+  return Change([&](auto& c) { c.tooltip = std::move(value); });
+}
+
+PolarAreaChart PolarAreaChart::Animation(ChartAnimationOptions value) && {
+  return Change([&](auto& c) { c.animation = std::move(value); });
+}
+
+PolarAreaChart PolarAreaChart::Accessibility(ChartAccessibilityOptions value) && {
+  return Change([&](auto& c) { c.accessibility = std::move(value); });
+}
+
 PieChart::PieChart(PieChartData data) : PieChart(PieChartSpec{.data = std::move(data)}) {}
 
-PieChart::PieChart(PieChartSpec spec) : config_(std::make_shared<charts_detail::PieConfig>(std::move(spec))) {
+PieChart::PieChart(PieChartSpec spec) : config_(std::make_shared<charts_detail::PieConfig>(charts_detail::SectorSpec{std::move(spec)})) {
   View::operator=(charts_detail::BuildPieChart(config_));
 }
 

@@ -305,7 +305,7 @@ private:
 
   Rect Anchor(std::size_t i) const {
     const auto& arc = layout_.slices[i];
-    const auto pt = Polar(layout_.center, layout_.mid, arc.raw_start + arc.raw_sweep / 2);
+    const auto pt = Polar(layout_.center, (arc.radius + layout_.inner) / 2, arc.raw_start + arc.raw_sweep / 2);
     return Rect{pt.x - 6, pt.y - 6, 12, 12}.Intersection(layout_.bounds);
   }
 
@@ -458,7 +458,12 @@ Color ResolvePieSliceColor(const Brush& brush, Color fallback) {
   }, brush.Get());
 }
 
-void ValidatePieConfig(const PieChartSpec& config) {
+void ValidatePieConfig(const SectorSpec& config) {
+  if (config.radius_axis) {
+    const auto& axis = *config.radius_axis;
+    Require(!Access::Category(axis) && !Access::Base(axis) && !Access::Time(axis),
+            "Polar area charts require a linear radius axis");
+  }
   Require(std::isfinite(config.start_angle), "Slice start angle must be finite");
   if (config.style.inner_radius) {
     const float r = *config.style.inner_radius;
@@ -476,13 +481,18 @@ void ValidatePieConfig(const PieChartSpec& config) {
 }
 
 std::shared_ptr<const PiePresentation> ResolvePiePresentation(
-    std::shared_ptr<const PieChartSpec> config, const ThemeSpec& theme, const ChartTheme& charts,
+    std::shared_ptr<const SectorSpec> config, const ThemeSpec& theme, const ChartTheme& charts,
     const TextShapingOptions& shaping) {
   auto out = std::make_shared<PiePresentation>();
   out->config = std::move(config);
   const auto& cfg = *out->config;
-  out->rounded = cfg.style.rounded_caps.value_or(charts.pie.rounded_caps.value_or(false));
-  out->inner_ratio = cfg.style.inner_radius.value_or(charts.pie.inner_radius.value_or(0.0F));
+  auto theme_style = charts.pie;
+  if (cfg.radius_axis) {
+    theme_style = {.fill = charts.polar_area.fill, .stroke = charts.polar_area.stroke,
+                   .stroke_style = charts.polar_area.stroke_style};
+  }
+  out->rounded = cfg.style.rounded_caps.value_or(theme_style.rounded_caps.value_or(false));
+  out->inner_ratio = cfg.style.inner_radius.value_or(theme_style.inner_radius.value_or(0.0F));
   Require(std::isfinite(out->inner_ratio) && out->inner_ratio >= 0.0F && out->inner_ratio <= 0.9F,
           "Pie inner_radius must be finite and within [0, 0.9]");
   if (out->rounded && out->inner_ratio == 0.0F) out->inner_ratio = 0.62F;
@@ -506,7 +516,7 @@ std::shared_ptr<const PiePresentation> ResolvePiePresentation(
                                  theme.colors.on_surface_variant, theme.colors.outline};
 
   PieSliceStyle defaults{.fill = Brush(Color::Transparent()), .stroke = Brush(theme.colors.surface)};
-  Merge(defaults, charts.pie);
+  Merge(defaults, theme_style);
   Merge(defaults, cfg.style);
   Validate(defaults.outline);
   const auto data = cfg.data.Data();
@@ -516,18 +526,32 @@ std::shared_ptr<const PiePresentation> ResolvePiePresentation(
   double total = 0.0;
   // Scaling before summation keeps finite input near DBL_MAX from overflowing.
   if (maximum > 0.0) for (const auto& datum : data) if (datum.visible) total += datum.value / maximum;
+  if (cfg.radius_axis) {
+    const auto& axis = *cfg.radius_axis;
+    out->grid_color = cfg.appearance.axis.grid.value_or(charts.common.axis.grid.value_or(theme.colors.outline));
+    out->radius_domain = ScaleDomain(axis, 0.0, maximum > 0 ? maximum : 1.0);
+    if (Access::Visible(axis)) {
+      if (Access::Ticks(axis).empty()) {
+        for (double value : ScaleTicks(axis, out->radius_domain, Access::Count(axis)))
+          out->radial_ticks.push_back({value, Format(axis, value)});
+      } else {
+        for (const auto& tick : Access::Ticks(axis))
+          out->radial_ticks.push_back({tick.value, tick.label ? ChartText(*tick.label) : Format(axis, tick.value)});
+      }
+    }
+  }
   out->slices.reserve(data.size());
   for (const auto& datum : data) {
     PieSliceStyle style{.fill = Brush(palette[StableHash(datum.key) % palette.size()]),
                         .stroke = Brush(theme.colors.surface)};
-    Merge(style, charts.pie);
+    Merge(style, theme_style);
     Merge(style, cfg.style);
     if (const auto found = cfg.slice_styles.find(datum.key); found != cfg.slice_styles.end()) {
       Merge(style, found->second);
     }
     Validate(style.outline);
     const double share = datum.visible && maximum > 0.0 ? (datum.value / maximum) / total : 0.0;
-    const double area = !datum.visible ? 0.0 : maximum > 0.0 ? share : 1.0 / static_cast<double>(visible);
+    const double area = !datum.visible ? 0.0 : !cfg.radius_axis && maximum > 0.0 ? share : 1.0 / static_cast<double>(visible);
     out->slices.push_back({datum.key, ChartText(datum.label), datum.value, share, area, std::move(style), datum.visible});
   }
   return out;
@@ -561,6 +585,12 @@ PieSurfaceLayout LayoutPieSurface(const PiePresentation& p, Rect bounds, TextMea
     const double sweep = p.slices[i].area * full_circle;
     if (sweep <= 0.0) continue;
     auto& arc = layout.slices[i];
+    arc.radius = layout.radius;
+    if (p.config->radius_axis) {
+      double f = std::clamp(AxisFraction(*p.config->radius_axis, p.slices[i].value, p.radius_domain), 0.0, 1.0);
+      arc.radius *= static_cast<float>(p.config->scale == PolarAreaScale::Area ? std::sqrt(f) : f);
+      if (arc.radius <= 0) { start += sweep; continue; }
+    }
     arc.whole = positive == 1;
     arc.raw_start = start;
     arc.raw_sweep = sweep;
@@ -575,7 +605,7 @@ PieSurfaceLayout LayoutPieSurface(const PiePresentation& p, Rect bounds, TextMea
       AppendArc(arc.path, layout.center, layout.mid, arc.start, arc.end - arc.start);
       if (arc.whole) arc.path.Close();
     } else {
-      arc.path = SectorPath(layout.center, layout.radius, layout.inner, start, sweep, arc.whole);
+      arc.path = SectorPath(layout.center, arc.radius, layout.inner, start, sweep, arc.whole);
     }
     start += sweep;
   }
@@ -585,7 +615,7 @@ PieSurfaceLayout LayoutPieSurface(const PiePresentation& p, Rect bounds, TextMea
     const auto& arc = layout.slices[i];
     if (arc.path.IsEmpty() || (!outside && arc.raw_sweep < 0.30)) continue;
     const auto& slice = p.slices[i];
-    const auto text = dl.formatter ? dl.formatter(slice.value) : dl.value == ChartLabelValue::Raw ? Number(slice.value) :
+    const auto text = dl.formatter ? dl.formatter(slice.value) : (dl.value == ChartLabelValue::Raw || (p.config->radius_axis && dl.value == ChartLabelValue::Auto)) ? Number(slice.value) :
         std::to_string(static_cast<int>(std::lround(slice.share * 100.0))) + "%";
     if (text.empty()) continue;
     const auto color = ResolvePieSliceColor(slice.style.fill, p.text_color);
@@ -594,7 +624,7 @@ PieSurfaceLayout LayoutPieSurface(const PiePresentation& p, Rect bounds, TextMea
     const auto metrics = MeasureChartTextRun(text, style, p.shaping, measurer);
     const auto w = std::max(24.0F, metrics.advance + 8), h = std::max(12.0F, metrics.font_metrics.LineHeight() + 2);
     const auto angle = arc.raw_start + arc.raw_sweep / 2;
-    const auto r = layout.inner ? layout.mid : layout.radius * 0.64F;
+    const auto r = layout.inner ? layout.mid : arc.radius * 0.64F;
     if (!outside && (layout.width < h || (!arc.whole && 2 * r * std::sin(std::min(arc.raw_sweep, full_circle / 2) / 2) < w - 4)))
       continue;
     auto point = arc.whole && !layout.inner && !outside ? layout.center : Polar(layout.center, outside ? layout.radius + 10 : r, angle);
@@ -607,7 +637,7 @@ PieSurfaceLayout LayoutPieSurface(const PiePresentation& p, Rect bounds, TextMea
     if (dl.avoid_overlap && std::any_of(layout.labels.begin(), layout.labels.end(),
         [&](const auto& label) { return label.bounds.Intersects(box); })) continue;
     layout.labels.push_back({box, text, style, outside && dl.leader_lines ?
-        std::optional(Polar(layout.center, layout.radius, angle)) : std::nullopt});
+        std::optional(Polar(layout.center, arc.radius, angle)) : std::nullopt});
   }
   return layout;
 }
@@ -622,6 +652,18 @@ void PaintPieSurface(PaintContext& paint, const PiePresentation& p, const PieSur
   ClipGuard clip(paint, layout.bounds);
   paint.FillPath(Path::RoundedRect(layout.bounds, {}), p.background);
   if (layout.radius > 0.0F) {
+    if (p.config->radius_axis) {
+      const auto& axis = *p.config->radius_axis;
+      for (const auto& tick : p.radial_ticks) {
+        const auto fraction = AxisFraction(axis, tick.value, p.radius_domain);
+        if (fraction <= 0 || fraction > 1) continue;
+        const auto r = layout.radius * static_cast<float>(fraction);
+        if (Access::Grid(axis)) {
+          const auto ring = SectorPath(layout.center, r, 0, 0, full_circle, true);
+          paint.StrokePath(ring, p.grid_color, {.width = 1.0F});
+        }
+      }
+    }
     if (!DefaultActiveSlice(p)) {
       paint.FillPath(SectorPath(layout.center, layout.radius, layout.inner, top_angle, full_circle, true), p.empty_color);
     }
@@ -662,6 +704,14 @@ void PaintPieSurface(PaintContext& paint, const PiePresentation& p, const PieSur
             std::to_string(percent) + "%",
             {Font::System(font_size).WithWeight(FontWeight::SemiBold), center_label_color.value_or(p.text_color)},
             {.shaping = p.shaping, .align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center, .wrap = TextWrap::NoWrap});
+      }
+    }
+    if (p.config->radius_axis && Access::Labels(*p.config->radius_axis)) {
+      for (const auto& tick : p.radial_ticks) {
+        const auto f = AxisFraction(*p.config->radius_axis, tick.value, p.radius_domain);
+        if (f <= 0 || f > 1) continue;
+        paint.DrawText({layout.center.x, layout.center.y - layout.radius * static_cast<float>(f), layout.radius, 18},
+                       tick.text, p.legend_text, {.shaping = p.shaping, .wrap = TextWrap::NoWrap});
       }
     }
     for (const auto& label : layout.labels) {

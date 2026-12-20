@@ -109,11 +109,26 @@ void SliceTests() {
   Reject([&] { Discard(data.WithSliceVisible("c", false)); });
   PieChartSpec spec{.data = visible, .data_labels = {.visible = true, .position = ChartLabelPosition::Outside,
                     .value = ChartLabelValue::Raw, .leader_lines = true}, .start_angle = 0};
-  const auto p = ResolvePiePresentation(std::make_shared<const PieChartSpec>(spec), {}, {}, {});
+  const auto p = ResolvePiePresentation(std::make_shared<const SectorSpec>(spec), {}, {}, {});
   const auto layout = LayoutPieSurface(*p, {0, 0, 320, 200});
   Check(layout.slices[0].path.IsEmpty() && layout.slices[1].whole && p->slices[1].share == 1, "Hidden slice weight");
   Check(layout.labels.size() == 1 && layout.labels[0].leader && layout.labels[0].text == "6", "Outside raw label");
   Check(SliceLegend(p->slices[1], ChartLegendValue::None) == "B", "Legend name alone");
+}
+
+void PolarTests() {
+  PolarAreaChartSpec spec{.data = PieChartData({{"a", "A", 1}, {"b", "B", 4}})};
+  const auto layout = [&](PolarAreaScale scale) {
+    spec.scale = scale;
+    const auto p = ResolvePiePresentation(std::make_shared<const SectorSpec>(MakePolarSpec(spec)), {}, {}, {});
+    return LayoutPieSurface(*p, {0, 0, 200, 200});
+  };
+  const auto a = layout(PolarAreaScale::Area);
+  const auto r = layout(PolarAreaScale::Radius);
+  Check(a.slices[0].raw_sweep == a.slices[1].raw_sweep, "Polar angles stay equal");
+  Check(a.slices[0].radius == a.radius / 2 && r.slices[0].radius == r.radius / 4, "Polar radius mappings");
+  spec.radius_axis = ChartAxis::Category();
+  Reject([&] { Discard(ChartPainter(spec)); });
 }
 
 void DataTests() {
@@ -1852,6 +1867,7 @@ int main() {
     ComboTests();
     OverlayTests();
     SliceTests();
+    PolarTests();
     DataTests();
     GeometryTests();
     ProjectionTests();

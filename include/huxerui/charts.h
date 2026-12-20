@@ -648,6 +648,26 @@ struct PieChartStyle {
   bool operator==(const PieChartStyle&) const = default;
 };
 
+/// Equal-angle sectors can encode values by area or by radius.
+enum class PolarAreaScale {
+  /// Square-root radius so the area is proportional to the value.
+  Area,
+  /// Linear radius proportional to the value.
+  Radius
+};
+
+/// Sector paint for polar charts. Geometry is controlled by the radius axis.
+struct PolarAreaChartStyle {
+  /// Sector interior.
+  std::optional<Brush> fill;
+  /// Outline brush.
+  std::optional<Brush> stroke;
+  /// Outline width and line pattern.
+  std::optional<StrokeStyle> stroke_style;
+
+  bool operator==(const PolarAreaChartStyle&) const = default;
+};
+
 /// Supplies optional chart-specific overrides through the SDK's typed Environment.
 ///
 /// This value does not establish a new complete visual theme. Within an existing SDK theme, resolution follows
@@ -678,6 +698,8 @@ struct ChartTheme {
   /// Optional series-color palette. Empty derives colors from SDK theme tokens.
   /// Selection is deterministic by stable series key, but a finite palette cannot guarantee unique colors.
   std::vector<Color> palette;
+  /// Theme defaults for equal-angle sectors.
+  PolarAreaChartStyle polar_area;
   /// Supplies the fallback value required by the SDK typed Environment contract.
   /// @return An empty override set that leaves chart defaults derived from the surrounding SDK theme.
   static ChartTheme Default() { return {}; }
@@ -1220,6 +1242,30 @@ struct PieChartSpec {
   float start_angle = -90.0F;
 };
 
+/// Equal-angle sectors scaled by a nonnegative numeric value.
+struct PolarAreaChartSpec {
+  /// Stable slice keys, labels and nonnegative values.
+  PieChartData data{};
+  /// Optional chart heading.
+  StringVariant title;
+  /// Linear radius scale. Values are clipped to its domain.
+  ChartAxis radius_axis = ChartAxis::Linear().IncludeZero();
+  /// Mapping of a normalized value to sector radius.
+  PolarAreaScale scale = PolarAreaScale::Area;
+  /// Clockwise angle from the positive x direction, in degrees.
+  float start_angle = -90.0F;
+  /// Background, grid, legend and heading overrides.
+  ChartStyle appearance;
+  /// Common sector paint.
+  PolarAreaChartStyle style;
+  /// Overrides by stable slice key.
+  std::unordered_map<std::string, PolarAreaChartStyle> slice_styles;
+  /// Slice legend options.
+  ChartLegendOptions legend;
+  /// Per-sector labels. Defaults to raw values when enabled.
+  ChartDataLabelOptions data_labels;
+};
+
 /// Supplies the drawing environment for one ChartPainter::Paint() call.
 /// The painter borrows the optional text measurer only for the duration of the call.
 struct ChartPaintOptions {
@@ -1683,6 +1729,60 @@ private:
   template <class F> PieChart Change(F&& update);
 };
 
+/// Displays a PieChartData snapshot with equal angles and independently scaled radii.
+class PolarAreaChart final : public View {
+public:
+  /// Uses area-proportional sectors with a linear scale starting at zero.
+  explicit PolarAreaChart(PieChartData data);
+
+  /// Constructs the View from the same inputs as the offscreen painter.
+  explicit PolarAreaChart(PolarAreaChartSpec spec);
+
+  /// Sets the heading.
+  PolarAreaChart Title(StringVariant value) &&;
+
+  /// Sets the radial scale and grid.
+  PolarAreaChart RadiusAxis(ChartAxis value) &&;
+
+  /// Chooses proportional area or radius.
+  PolarAreaChart Scale(PolarAreaScale value) &&;
+
+  /// Sets the clockwise start angle in degrees.
+  PolarAreaChart StartAngle(float value) &&;
+
+  /// Replaces the sector style.
+  PolarAreaChart Style(PolarAreaChartStyle value) &&;
+
+  /// Overrides the style for one stable key.
+  PolarAreaChart SliceStyle(std::string key, PolarAreaChartStyle value) &&;
+
+  /// Sets the common chart appearance.
+  PolarAreaChart Appearance(ChartStyle value) &&;
+
+  /// Configures the controlled slice legend.
+  PolarAreaChart Legend(ChartLegendOptions value) &&;
+
+  /// Configures sector label content and placement.
+  PolarAreaChart DataLabels(ChartDataLabelOptions value) &&;
+
+  /// Controls selection by slice key.
+  PolarAreaChart Selection(std::optional<ChartDatumIdentity> value) &&;
+
+  /// Configures hover and keyboard details.
+  PolarAreaChart Tooltip(ChartTooltipOptions value) &&;
+
+  /// Controls transitions between data snapshots.
+  PolarAreaChart Animation(ChartAnimationOptions value) &&;
+
+  /// Sets the summary and virtual child budget.
+  PolarAreaChart Accessibility(ChartAccessibilityOptions value) &&;
+
+private:
+  std::shared_ptr<const charts_detail::PieConfig> config_;
+
+  template <class F> PolarAreaChart Change(F&& update);
+};
+
 /// Paints a snapshot of a chart specification directly into a PaintContext without creating a View.
 /// The same painter can be reused for different bounds, themes and scales. Legend interaction and
 /// highlight styles apply only to Views. Construction rejects invalid data/axis combinations and keyed
@@ -1722,6 +1822,9 @@ public:
 
   /// Captures a validated snapshot for offscreen combo drawing.
   explicit ChartPainter(ComboChartSpec spec);
+
+  /// Captures an equal-angle sector configuration for repeated painting.
+  explicit ChartPainter(PolarAreaChartSpec spec);
 
   /// Creates a reusable pie or donut chart painter.
   /// @param spec Data and visual options captured by value for subsequent Paint() calls.

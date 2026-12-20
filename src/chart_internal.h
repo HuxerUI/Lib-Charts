@@ -83,8 +83,18 @@ struct Access {
   }
 };
 
-/// Adds View semantics to the static pie specification.
-struct PieConfig : PieChartSpec {
+/// Shared static drawing inputs for proportional and equal-angle sector charts.
+struct SectorSpec : PieChartSpec {
+  /// Present only for equal-angle sectors.
+  std::optional<ChartAxis> radius_axis;
+  /// How an equal-angle chart maps the radius.
+  PolarAreaScale scale = PolarAreaScale::Area;
+};
+
+SectorSpec MakePolarSpec(PolarAreaChartSpec spec);
+
+/// Adds View semantics to the static sector specification.
+struct PieConfig : SectorSpec {
   /// Controlled sector selection, scoped to this View.
   std::optional<ChartDatumIdentity> selection;
   /// Popup contents and activation policy.
@@ -378,8 +388,13 @@ struct PieSlice {
 
 /// Pie chart colors, text and geometry options resolved for the current theme.
 struct PiePresentation {
+  /// Radial scale and tick labels for equal-angle sectors.
+  ChartNumericDomain radius_domain;
+  std::vector<TickLayout> radial_ticks;
+  Color grid_color;
+
   /// Source specification retained for legend and data label options.
-  std::shared_ptr<const PieChartSpec> config;
+  std::shared_ptr<const SectorSpec> config;
   /// Resolved slices in source order, including zero values.
   std::vector<PieSlice> slices;
   /// Hole radius as a fraction of the outer radius.
@@ -420,6 +435,8 @@ struct PieSliceGeometry {
   double raw_start = 0.0;
   /// Angular extent allocated by the slice before trimming.
   double raw_sweep = 0.0;
+  /// Actual sector extent after radial projection.
+  float radius = 0.0F;
   /// True when this slice occupies the full circle without a seam.
   bool whole = false;
 };
@@ -467,7 +484,7 @@ void ValidateDomain(ChartNumericDomain domain);
 
 void ValidateConfig(const Config& config);
 
-void ValidatePieConfig(const PieChartSpec& config);
+void ValidatePieConfig(const SectorSpec& config);
 
 bool SameModel(const Config& a, const Config& b);
 
@@ -535,7 +552,7 @@ void PaintCartesianSurface(
 void PaintLegendSwatch(PaintContext& paint, Size size, Kind kind, const MarkStyle& style);
 
 std::shared_ptr<const PiePresentation> ResolvePiePresentation(
-    std::shared_ptr<const PieChartSpec> config, const ThemeSpec& theme, const ChartTheme& charts,
+    std::shared_ptr<const SectorSpec> config, const ThemeSpec& theme, const ChartTheme& charts,
     const TextShapingOptions& shaping);
 
 PieSurfaceLayout LayoutPieSurface(const PiePresentation& presentation, Rect bounds, TextMeasurer* measurer = nullptr);

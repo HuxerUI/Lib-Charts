@@ -84,6 +84,10 @@ export namespace huxerui {
     using huxerui::PieChartSpec;
     using huxerui::PieChartStyle;
     using huxerui::PieDatum;
+    using huxerui::PolarAreaChart;
+    using huxerui::PolarAreaChartSpec;
+    using huxerui::PolarAreaChartStyle;
+    using huxerui::PolarAreaScale;
     using huxerui::ScatterChart;
     using huxerui::ScatterChartData;
     using huxerui::ScatterChartSpec;
