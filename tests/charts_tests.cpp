@@ -45,6 +45,26 @@ Config BarConfig(CategoryChartData data) {
   return config;
 }
 
+void ScaleTests() {
+  Reject([] { ChartAxis::Logarithmic(1); });
+  Reject([] { ChartAxis::Logarithmic().IncludeZero(); });
+  Reject([] { ChartAxis::Logarithmic().Domain({0, 5}); });
+  Reject([] { ChartAxis::Logarithmic().Ticks({{-1}}); });
+  Reject([] { ChartAxis::Category().Nice(); });
+  Check(Format(ChartAxis::Time(), 0) == "1970-01-01", "Epoch is UTC");
+  Check(Format(ChartAxis::Time(), -1) == "1969-12-31 23:59:59.999", "Negative timestamp");
+  Check(ScaleTicks(ChartAxis::Time(), {0, 366.0 * 86400000}, 6).size() == 5, "UTC quarter ticks");
+  Check(ScaleDomain(ChartAxis::Linear().Nice(), 2, 99) == ChartNumericDomain{0, 100}, "Rounded range");
+  const auto data = XYChartData({XYSeries("s", "Samples", {{"a", 1, 1}, {"b", 10, 10}, {"c", 100, 100}})});
+  const auto config = MakeConfig(LineChartSpec{.data = data, .x_axis = ChartAxis::Logarithmic().Reversed(),
+                                              .y_axis = ChartAxis::Logarithmic()});
+  const auto model = BuildModel(config);
+  auto geometry = BuildGeometry(config, model, {0, 0, 200, 100}, {ChartMarkerStyle{}});
+  Check(geometry.marks[1].point == Point{100, 50} && geometry.marks.front().point.x == 200, "Log projection");
+  Check(std::get<ChartXYValue>(DatumInfo(*config.data, geometry.marks[1]).value).x == 10, "Events retain raw x");
+  Reject([] { Discard(ChartPainter(BarChartSpec{.value_axis = ChartAxis::Logarithmic()})); });
+}
+
 void DataTests() {
   Reject([] { XYChartData({XYSeries("s", "S", {{"a", 1, 2}, {"b", 1, 3}})}); });
   Reject([] { XYChartData({XYSeries("s", "S", {{"a", 0, 2}, {"a", 1, 3}})}); });
@@ -1777,6 +1797,7 @@ void OffscreenPainterTests() {
 
 int main() {
   try {
+    ScaleTests();
     DataTests();
     GeometryTests();
     ProjectionTests();

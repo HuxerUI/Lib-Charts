@@ -402,6 +402,21 @@ public:
   /// @return A categorical axis with visible line, labels and grid.
   static ChartAxis Category();
 
+  /// Creates a UTC time axis. Values and custom formatter inputs are Unix milliseconds.
+  static ChartAxis Time();
+
+  /// Creates a positive logarithmic scale. The finite base must exceed one.
+  static ChartAxis Logarithmic(double base = 10.0);
+
+  /// Rounds automatic numeric ranges and chooses readable intervals. Explicit bounds stay exact.
+  ChartAxis Nice(bool value = true) &&;
+
+  /// Reverses the displayed scale while preserving data order and identity.
+  ChartAxis Reversed(bool value = true) &&;
+
+  /// Rotates tick labels clockwise in degrees about their centers.
+  ChartAxis LabelRotation(float degrees) &&;
+
   /// Replaces automatic range calculation with an explicit numeric interval.
   /// @param value Finite, strictly increasing endpoints in data units.
   /// @return The updated axis value for further fluent configuration.
@@ -420,7 +435,7 @@ public:
   /// @throws std::invalid_argument if value is outside [2, 1000].
   ChartAxis TickCount(std::size_t value) &&;
 
-  /// Supplies explicit ticks for a linear axis without changing its domain.
+  /// Supplies explicit ticks for a numeric or time axis without changing its domain.
   /// @param value At most 1000 ticks with finite, strictly increasing positions; empty restores automatic ticks.
   /// @return The updated axis. Out-of-domain ticks are omitted, and overlapping labels may be hidden.
   /// @throws std::invalid_argument if this is a category axis or the tick list is invalid.
@@ -453,6 +468,11 @@ public:
   ChartAxis Grid(bool value = true) &&;
 private:
   bool category_ = false;
+  bool time_ = false;
+  double log_base_ = 0.0;
+  bool nice_ = false;
+  bool reversed_ = false;
+  float rotation_ = 0.0F;
   bool visible_ = true;
   bool labels_ = true;
   bool grid_ = true;
@@ -1089,7 +1109,7 @@ public:
   explicit LineChart(LineChartSpec spec);
 
   /// Configures the horizontal axis without replacing the source snapshot.
-  /// @param value A linear axis for XYChartData or a category axis for CategoryChartData.
+  /// @param value A numeric or time axis for XYChartData or a category axis for CategoryChartData.
   /// @return The updated line-chart declaration.
   /// @throws std::invalid_argument during composition if the scale does not match the snapshot type.
   LineChart XAxis(ChartAxis value) &&;
@@ -1150,7 +1170,7 @@ public:
   explicit AreaChart(AreaChartSpec spec);
 
   /// Configures the horizontal coordinate or category axis.
-  /// @param value A linear axis for XYChartData or a category axis for CategoryChartData.
+  /// @param value A numeric or time axis for XYChartData or a category axis for CategoryChartData.
   /// @return The updated area-chart declaration.
   /// @throws std::invalid_argument during composition if the scale does not match the snapshot type.
   AreaChart XAxis(ChartAxis value) &&;
@@ -1264,7 +1284,7 @@ public:
 
 /// Displays unordered numeric data as fixed-area scatter markers or magnitude-scaled bubbles.
 ///
-/// Both axes are linear. Exact presentation is the default; representative reduction is opt-in and never
+/// Both axes default to linear scales. Exact presentation is the default; representative reduction is opt-in and never
 /// aggregates the original values. Magnitudes are mapped to area using SizeScale(), not to marker radius.
 /// @code
 /// ScatterChartData data({ScatterSeries("cities", "Cities", {
@@ -1287,13 +1307,13 @@ public:
   explicit ScatterChart(ScatterChartSpec spec);
 
   /// Configures the numeric horizontal axis.
-  /// @param value A linear axis with optional domain, ticks, formatter and title.
+  /// @param value A numeric or time axis with optional domain, ticks, formatter and title.
   /// @return The updated scatter-chart declaration.
   /// @throws std::invalid_argument during composition if value is categorical.
   ScatterChart XAxis(ChartAxis value) &&;
 
   /// Configures the numeric vertical axis.
-  /// @param value A linear axis with optional domain, ticks, formatter and title.
+  /// @param value A numeric or time axis with optional domain, ticks, formatter and title.
   /// @return The updated scatter-chart declaration.
   /// @throws std::invalid_argument during composition if value is categorical.
   ScatterChart YAxis(ChartAxis value) &&;

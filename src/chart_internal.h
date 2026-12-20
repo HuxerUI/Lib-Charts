@@ -42,6 +42,22 @@ struct Access {
 
   static bool Category(const ChartAxis& axis) { return axis.category_; }
 
+  static bool Time(const ChartAxis& axis) { return axis.time_; }
+
+  static double Base(const ChartAxis& axis) { return axis.log_base_; }
+
+  static bool Nice(const ChartAxis& axis) { return axis.nice_; }
+
+  static bool Reversed(const ChartAxis& axis) { return axis.reversed_; }
+
+  static float Rotation(const ChartAxis& axis) { return axis.rotation_; }
+
+  static bool SameScale(const ChartAxis& a, const ChartAxis& b) {
+    return a.category_ == b.category_ && a.time_ == b.time_ && a.log_base_ == b.log_base_ &&
+           a.nice_ == b.nice_ && (!a.nice_ || a.tick_count_ == b.tick_count_) &&
+           a.domain_ == b.domain_ && a.include_zero_ == b.include_zero_;
+  }
+
   static bool Visible(const ChartAxis& axis) { return axis.visible_; }
 
   static bool Labels(const ChartAxis& axis) { return axis.labels_; }
@@ -61,7 +77,7 @@ struct Access {
   static const auto& Title(const ChartAxis& axis) { return axis.title_; }
 
   static bool Equal(const ChartAxis& a, const ChartAxis& b) {
-    return a.category_ == b.category_ && a.visible_ == b.visible_ && a.labels_ == b.labels_ &&
+    return SameScale(a, b) && a.reversed_ == b.reversed_ && a.rotation_ == b.rotation_ && a.visible_ == b.visible_ && a.labels_ == b.labels_ &&
            a.grid_ == b.grid_ && a.include_zero_ == b.include_zero_ && a.domain_ == b.domain_ &&
            a.tick_count_ == b.tick_count_ && a.ticks_ == b.ticks_ && a.formatter_ == b.formatter_ && a.title_ == b.title_;
   }
@@ -171,6 +187,9 @@ struct Geometry {
   Rect plot;
   ChartNumericDomain x_domain;
   ChartNumericDomain y_domain;
+  /// Direction flags used when projecting clipped paths.
+  bool reverse_x = false;
+  bool reverse_y = false;
   std::vector<Mark> marks;
   std::vector<Contour> contours;
   std::unordered_map<std::uint64_t, std::vector<std::size_t>> cells;
@@ -402,6 +421,17 @@ ChartDatumInfo DatumInfo(const Data& data, const Mark& mark);
 std::string Number(double value);
 
 ChartNumericDomain AutoDomain(double min, double max, bool zero);
+
+/// Maps raw positive logarithmic values to the linear space used for clipping and sampling.
+double ScaleValue(const ChartAxis& axis, double value);
+
+ChartNumericDomain ScaleDomain(const ChartAxis& axis, double min, double max);
+
+std::vector<double> ScaleTicks(const ChartAxis& axis, ChartNumericDomain domain, std::size_t budget);
+
+std::string Format(const ChartAxis& axis, double value);
+
+double AxisFraction(const ChartAxis& axis, double scaled, ChartNumericDomain domain);
 
 double Fraction(double value, ChartNumericDomain domain);
 

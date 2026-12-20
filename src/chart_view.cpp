@@ -89,9 +89,12 @@ std::shared_ptr<const Presentation> UsePresentation(std::shared_ptr<const Config
   return presentation;
 }
 
-std::string Format(const ChartAxis& axis, double value) {
-  const auto& formatter = Access::Formatter(axis);
-  return formatter ? (*formatter)(value) : Number(value);
+Size LabelExtent(const TickLayout& tick, float rotation) {
+  const float radians = rotation * 0.01745329252F;
+  const float c = std::abs(std::cos(radians));
+  const float s = std::abs(std::sin(radians));
+  const float h = tick.metrics.font_metrics.LineHeight();
+  return {c * tick.metrics.advance + s * h, s * tick.metrics.advance + c * h};
 }
 
 std::vector<TickLayout> Ticks(const ChartAxis& axis, ChartNumericDomain domain, float length,
@@ -107,16 +110,20 @@ std::vector<TickLayout> Ticks(const ChartAxis& axis, ChartNumericDomain domain, 
     for (std::size_t i = 0; i < count; i += stride) result.push_back({static_cast<double>(i), p.categories[i]});
   } else if (!Access::Ticks(axis).empty()) {
     const auto& ticks = Access::Ticks(axis);
-    for (std::size_t i = 0; i < ticks.size(); ++i) if (ticks[i].value >= domain.min && ticks[i].value <= domain.max) {
-      result.push_back({ticks[i].value, explicit_labels[i].value_or(Format(axis, ticks[i].value))});
+    for (std::size_t i = 0; i < ticks.size(); ++i) {
+      const double v = ScaleValue(axis, ticks[i].value);
+      if (v >= domain.min && v <= domain.max)
+        result.push_back({v, explicit_labels[i] ? *explicit_labels[i] : Format(axis, ticks[i].value)});
     }
   } else {
-    const auto count = std::max<std::size_t>(2, std::min<std::size_t>(Access::Count(axis), static_cast<std::size_t>(std::max(2.0F, length / 64.0F))));
-    for (std::size_t i = 0; i < count; ++i) {
-      const auto value = std::lerp(domain.min, domain.max, static_cast<double>(i) / static_cast<double>(count - 1));
-      result.push_back({value, Format(axis, value)});
+    const auto count = std::max<std::size_t>(2, std::min<std::size_t>(Access::Count(axis),
+        static_cast<std::size_t>(std::max(2.0F, length / 64.0F))));
+    for (double value : ScaleTicks(axis, domain, count)) {
+      const double raw = Access::Base(axis) ? std::pow(Access::Base(axis), value) : value;
+      if (std::isfinite(raw) && (!Access::Base(axis) || raw > 0)) result.push_back({value, Format(axis, raw)});
     }
   }
+  if (Access::Reversed(axis)) std::reverse(result.begin(), result.end());
   for (auto& tick : result) tick.metrics = MeasureChartTextRun(tick.text, *p.style.axis.text, p.shaping, measurer);
   return result;
 }
@@ -184,6 +191,21 @@ void DrawAxisLabel(PaintContext& paint, const Presentation& p, const TickLayout&
                    {.shaping = p.shaping, .align = fallback_align,
                     .vertical_align = TextVerticalAlign::Center, .wrap = TextWrap::NoWrap});
   }
+}
+
+void DrawRotatedLabel(PaintContext& paint, const Presentation& p, const TickLayout& tick,
+                      Point center, float rotation, bool exact) {
+  const float radians = rotation * 0.01745329252F;
+  const float c = std::cos(radians);
+  const float s = std::sin(radians);
+  paint.PushTransform({c, s, -s, c, center.x, center.y});
+  struct Restore {
+    PaintContext& paint;
+    ~Restore() { paint.PopTransform(); }
+  } restore{paint};
+  const float w = tick.metrics.advance;
+  const float h = tick.metrics.font_metrics.LineHeight();
+  DrawAxisLabel(paint, p, tick, {-w / 2, -h / 2}, exact, {-w / 2 - 2, -h / 2 - 1, w + 4, h + 2}, TextAlign::Center);
 }
 
 void PaintCartesianMarks(PaintContext& paint, const Presentation& p, const Geometry& geometry, float opacity) {
@@ -713,7 +735,7 @@ private:
     const bool horizontal = C().kind == Kind::Bar && C().orientation == ChartOrientation::Horizontal;
     const bool along = horizontal ? (key == Key::ArrowUp || key == Key::ArrowDown) : (key == Key::ArrowLeft || key == Key::ArrowRight);
     if (C().kind != Kind::Scatter && along) {
-      const bool forward = horizontal ? key == Key::ArrowDown : key == Key::ArrowRight;
+      const bool forward = (horizontal ? key == Key::ArrowDown : key == Key::ArrowRight) != Access::Reversed(C().x);
       auto i = static_cast<std::ptrdiff_t>(from.sample);
       const auto count = static_cast<std::ptrdiff_t>(model_.series[from.series].size());
       while ((i += forward ? 1 : -1) >= 0 && i < count) {
@@ -738,14 +760,14 @@ private:
     }
     std::optional<Mark> nearest;
     double best = std::numeric_limits<double>::infinity();
-    const double fx = Fraction(raw.x, model_.x) * layout_.plot.width;
-    const double fy = Fraction(raw.upper, model_.y) * layout_.plot.height;
+    const double fx = AxisFraction(C().x, raw.x, model_.x) * layout_.plot.width;
+    const double fy = AxisFraction(C().y, raw.upper, model_.y) * layout_.plot.height;
     for (std::size_t s = 0; s < model_.series.size(); ++s) {
       for (std::size_t i = 0; i < model_.series[s].size(); ++i) {
         const auto& sample = model_.series[s][i];
         if (sample.gap || sample.x < model_.x.min || sample.x > model_.x.max || sample.upper < model_.y.min || sample.upper > model_.y.max) continue;
-        const double dx = Fraction(sample.x, model_.x) * layout_.plot.width - fx;
-        const double dy = fy - Fraction(sample.upper, model_.y) * layout_.plot.height;
+        const double dx = AxisFraction(C().x, sample.x, model_.x) * layout_.plot.width - fx;
+        const double dy = fy - AxisFraction(C().y, sample.upper, model_.y) * layout_.plot.height;
         const double direction = key == Key::ArrowRight ? dx : key == Key::ArrowLeft ? -dx : key == Key::ArrowDown ? dy : -dy;
         if (direction <= 0) continue;
         const double distance = std::hypot(dx, dy);
@@ -965,8 +987,8 @@ CartesianSurfaceLayout LayoutCartesianSurface(
   out.y_ticks = Ticks(vertical_axis, horizontal ? model.x : model.y, bounds.height, p, horizontal, measurer);
   float label_width = 0.0F;
   float label_height = 0.0F;
-  for (const auto& t : out.y_ticks) label_width = std::max(label_width, t.metrics.advance);
-  for (const auto& t : out.x_ticks) label_height = std::max(label_height, t.metrics.font_metrics.LineHeight());
+  for (const auto& t : out.y_ticks) label_width = std::max(label_width, LabelExtent(t, Access::Rotation(vertical_axis)).width);
+  for (const auto& t : out.x_ticks) label_height = std::max(label_height, LabelExtent(t, Access::Rotation(horizontal_axis)).height);
   const bool vertical_labels = Access::Visible(vertical_axis) && Access::Labels(vertical_axis);
   const bool horizontal_labels = Access::Visible(horizontal_axis) && Access::Labels(horizontal_axis);
   // Cap label gutters relative to the available size so long labels cannot consume the entire plot.
@@ -991,19 +1013,20 @@ CartesianSurfaceLayout LayoutCartesianSurface(
   out.geometry = BuildGeometry(c, model, out.plot, p.markers, pinned);
   float last_right = -std::numeric_limits<float>::infinity();
   for (auto& t : out.x_ticks) {
-    t.position = out.plot.x + static_cast<float>(Fraction(t.value, horizontal ? model.y : model.x)) * out.plot.width;
-    t.show_label = horizontal_labels && t.metrics.advance <= bounds.width && t.position - t.metrics.advance / 2 >= last_right;
-    if (t.show_label) last_right = t.position + t.metrics.advance / 2 + 8.0F;
+    t.position = out.plot.x + static_cast<float>(AxisFraction(horizontal_axis, t.value, horizontal ? model.y : model.x)) * out.plot.width;
+    const auto size = LabelExtent(t, Access::Rotation(horizontal_axis));
+    t.show_label = horizontal_labels && size.width <= bounds.width && t.position - size.width / 2 >= last_right;
+    if (t.show_label) last_right = t.position + size.width / 2 + 8.0F;
   }
   float last_bottom = -std::numeric_limits<float>::infinity();
   for (auto& t : out.y_ticks) {
-    t.position = horizontal ? out.plot.y + static_cast<float>(Fraction(t.value, model.x)) * out.plot.height :
-        out.plot.y + (1.0F - static_cast<float>(Fraction(t.value, model.y))) * out.plot.height;
+    t.position = horizontal ? out.plot.y + static_cast<float>(AxisFraction(vertical_axis, t.value, model.x)) * out.plot.height :
+        out.plot.y + (1.0F - static_cast<float>(AxisFraction(vertical_axis, t.value, model.y))) * out.plot.height;
   }
   std::sort(out.y_ticks.begin(), out.y_ticks.end(), [](const auto& a, const auto& b) { return a.position < b.position; });
   for (auto& t : out.y_ticks) {
-    const float height = t.metrics.font_metrics.LineHeight();
-    t.show_label = vertical_labels && t.metrics.advance + 8.0F <= left && t.position - height / 2 >= last_bottom;
+    const auto [width, height] = LabelExtent(t, Access::Rotation(vertical_axis));
+    t.show_label = vertical_labels && width + 8.0F <= left && t.position - height / 2 >= last_bottom;
     if (t.show_label) last_bottom = t.position + height / 2 + 4.0F;
   }
   return out;
@@ -1025,6 +1048,12 @@ void PaintCartesianSurface(PaintContext& paint, const Presentation& p, const Mod
     if (Access::Grid(xa)) paint.DrawLine({t.position, plot.y}, {t.position, plot.y + plot.height}, *p.style.axis.grid, stroke);
     paint.DrawLine({t.position, plot.y + plot.height}, {t.position, plot.y + plot.height + 4.0F}, *p.style.axis.line, stroke);
     if (t.show_label) {
+      if (const float angle = Access::Rotation(xa)) {
+        const auto size = LabelExtent(t, angle);
+        DrawRotatedLabel(paint, p, t, {std::clamp(t.position, bounds.x + size.width / 2,
+            bounds.x + bounds.width - size.width / 2), plot.y + plot.height + 7.0F + size.height / 2}, angle, layout.exact_metrics);
+        continue;
+      }
       const float x = std::clamp(t.position - t.metrics.advance / 2, bounds.x,
                                  std::max(bounds.x, bounds.x + bounds.width - t.metrics.advance));
       const float y = plot.y + plot.height + 7.0F;
@@ -1038,6 +1067,10 @@ void PaintCartesianSurface(PaintContext& paint, const Presentation& p, const Mod
     if (Access::Grid(ya)) paint.DrawLine({plot.x, t.position}, {plot.x + plot.width, t.position}, *p.style.axis.grid, stroke);
     paint.DrawLine({plot.x - 4.0F, t.position}, {plot.x, t.position}, *p.style.axis.line, stroke);
     if (t.show_label) {
+      if (const float angle = Access::Rotation(ya)) {
+        DrawRotatedLabel(paint, p, t, {plot.x - 8.0F - LabelExtent(t, angle).width / 2, t.position}, angle, layout.exact_metrics);
+        continue;
+      }
       const float line_h = t.metrics.font_metrics.LineHeight();
       DrawAxisLabel(paint, p, t, {plot.x - 8.0F - t.metrics.advance, t.position - line_h / 2},
                     layout.exact_metrics,

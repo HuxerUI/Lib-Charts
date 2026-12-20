@@ -35,9 +35,10 @@ void Include(double value, double& minimum, double& maximum) {
   maximum = std::max(maximum, value);
 }
 
-float Coordinate(double value, ChartNumericDomain domain, float origin, float length) {
+float Coordinate(double value, ChartNumericDomain domain, float origin, float length, bool reverse = false) {
   // Offscreen anchors remain finite. Connected geometry is clipped in data space before projection.
-  const double coordinate = origin + Fraction(value, domain) * length;
+  const double f = Fraction(value, domain);
+  const double coordinate = origin + (reverse ? 1.0 - f : f) * length;
   constexpr double limit = std::numeric_limits<float>::max() / 4.0;
   return static_cast<float>(std::clamp(coordinate, -limit, limit));
 }
@@ -155,8 +156,8 @@ NumericPoint Lerp(NumericPoint a, NumericPoint b, double t) {
 }
 
 Point Project(NumericPoint point, const Geometry& geometry) {
-  return {Coordinate(point.x, geometry.x_domain, geometry.plot.x, geometry.plot.width),
-          Coordinate(point.y, geometry.y_domain, geometry.plot.y + geometry.plot.height, -geometry.plot.height)};
+  return {Coordinate(point.x, geometry.x_domain, geometry.plot.x, geometry.plot.width, geometry.reverse_x),
+          Coordinate(point.y, geometry.y_domain, geometry.plot.y + geometry.plot.height, -geometry.plot.height, geometry.reverse_y)};
 }
 
 struct ClipEdge {
@@ -415,7 +416,9 @@ ChartNumericDomain AutoDomain(double min, double max, bool zero) {
 
 void ValidateConfig(const Config& c) {
   Require(Access::Category(c.x) == (c.data->kind == DataKind::Category), "Chart horizontal/category axis has the wrong scale");
-  Require(!Access::Category(c.y), "Chart value axis must be linear");
+  Require(!Access::Category(c.y), "Chart value axis must be numeric");
+  Require(!Access::Base(c.y) || (c.kind != Kind::Bar && !Stacked(c) && (c.kind != Kind::Area || c.baseline > 0)),
+          "Logarithmic values cannot use a zero or negative baseline");
   Require(std::isfinite(c.baseline), "Area baseline must be finite");
   Require(!(c.kind == Kind::Area && Stacked(c) && c.interpolation == ChartInterpolation::Monotone),
           "Stacked areas support linear and step interpolation, not monotone interpolation");
@@ -437,9 +440,7 @@ void ValidateConfig(const Config& c) {
 // Only data-space changes invalidate domains and stacks. Sampling, orientation and styling belong to later stages.
 bool SameModel(const Config& a, const Config& b) {
   return a.data == b.data && a.kind == b.kind && a.area_mode == b.area_mode && a.bar_mode == b.bar_mode &&
-         a.baseline == b.baseline && Access::Domain(a.x) == Access::Domain(b.x) &&
-         Access::Domain(a.y) == Access::Domain(b.y) && Access::Zero(a.x) == Access::Zero(b.x) &&
-         Access::Zero(a.y) == Access::Zero(b.y);
+         a.baseline == b.baseline && Access::SameScale(a.x, b.x) && Access::SameScale(a.y, b.y);
 }
 
 Model BuildModel(const Config& c) {
@@ -490,7 +491,7 @@ Model BuildModel(const Config& c) {
     out.reserve(samples.size());
     for (std::size_t i = 0; i < samples.size(); ++i) {
       const auto& sample = samples[i];
-      ModelSample p{.x = sample.x, .lower = c.kind == Kind::Area ? c.baseline : 0.0,
+      ModelSample p{.x = ScaleValue(c.x, sample.x), .lower = c.kind == Kind::Area ? c.baseline : 0.0,
                     .upper = sample.y.value_or(0.0), .index = i, .gap = !sample.y};
       if (Stacked(c)) {
         const auto g = c.data->kind == DataKind::Category ? static_cast<std::size_t>(sample.x) : i;
@@ -506,6 +507,8 @@ Model BuildModel(const Config& c) {
         }
       }
       if (!p.gap) {
+        p.upper = ScaleValue(c.y, p.upper);
+        if (c.kind == Kind::Area) p.lower = ScaleValue(c.y, p.lower);
         Include(p.x, xmin, xmax);
         Include(p.upper, ymin, ymax);
         if (c.kind == Kind::Area || c.kind == Kind::Bar) Include(p.lower, ymin, ymax);
@@ -528,9 +531,9 @@ Model BuildModel(const Config& c) {
       }
     }
   }
-  result.x = Access::Domain(c.x).value_or(AutoDomain(xmin, xmax, Access::Zero(c.x)));
+  result.x = ScaleDomain(c.x, xmin, xmax);
   if (c.data->kind == DataKind::Category) result.x = {-0.5, std::max(0.5, static_cast<double>(c.data->categories->size()) - 0.5)};
-  result.y = Access::Domain(c.y).value_or(Percent(c) ? ChartNumericDomain{0.0, 1.0} : AutoDomain(ymin, ymax, Access::Zero(c.y)));
+  result.y = Percent(c) && !Access::Domain(c.y) ? ChartNumericDomain{0.0, 1.0} : ScaleDomain(c.y, ymin, ymax);
   result.magnitude = std::isfinite(mmin) ? ChartNumericDomain{mmin, mmax} : ChartNumericDomain{0.0, 1.0};
   return result;
 }
@@ -540,9 +543,9 @@ std::optional<Mark> ProjectMark(const Config& c, const Model& model, Rect plot, 
                                 std::size_t slot, std::size_t visible_count) {
   if (plot.IsEmpty() || p.gap) return {};
   Mark mark{.series = series, .sample = p.index, .exposed = p.exposed, .normalized = p.normalized};
-  const float x = Coordinate(p.x, model.x, plot.x, plot.width);
-  const float y = Coordinate(p.upper, model.y, plot.y + plot.height, -plot.height);
-  const float base = Coordinate(p.lower, model.y, plot.y + plot.height, -plot.height);
+  const float x = Coordinate(p.x, model.x, plot.x, plot.width, Access::Reversed(c.x));
+  const float y = Coordinate(p.upper, model.y, plot.y + plot.height, -plot.height, Access::Reversed(c.y));
+  const float base = Coordinate(p.lower, model.y, plot.y + plot.height, -plot.height, Access::Reversed(c.y));
   mark.point = {x, y};
   mark.baseline = {x, base};
   // Keep numeric endpoints alongside screen anchors for slope-preserving line and area clipping.
@@ -568,9 +571,9 @@ std::optional<Mark> ProjectMark(const Config& c, const Model& model, Rect plot, 
     const float thickness = band * 0.8F / count;
     const float shift = c.bar_mode == BarMode::Grouped ? thickness * (static_cast<float>(slot) + 0.5F - count / 2.0F) : 0.0F;
     if (horizontal) {
-      const float cy = Coordinate(p.x, model.x, plot.y, plot.height) + shift;
-      const float end = Coordinate(p.upper, model.y, plot.x, plot.width);
-      const float start = Coordinate(p.lower, model.y, plot.x, plot.width);
+      const float cy = Coordinate(p.x, model.x, plot.y, plot.height, Access::Reversed(c.x)) + shift;
+      const float end = Coordinate(p.upper, model.y, plot.x, plot.width, Access::Reversed(c.y));
+      const float start = Coordinate(p.lower, model.y, plot.x, plot.width, Access::Reversed(c.y));
       mark.point = {end, cy};
       mark.baseline = {start, cy};
       mark.bounds = {std::min(start, end), cy - thickness * 0.46F, std::abs(end - start), thickness * 0.92F};
@@ -587,7 +590,8 @@ std::optional<Mark> ProjectMark(const Config& c, const Model& model, Rect plot, 
 
 Geometry BuildGeometry(const Config& c, const Model& model, Rect plot, const std::vector<ChartMarkerStyle>& markers,
                        std::span<const ChartDatumIdentity> pinned) {
-  Geometry result{.kind = c.kind, .plot = plot, .x_domain = model.x, .y_domain = model.y};
+  Geometry result{.kind = c.kind, .plot = plot, .x_domain = model.x, .y_domain = model.y,
+                  .reverse_x = Access::Reversed(c.x), .reverse_y = Access::Reversed(c.y)};
   if (plot.IsEmpty()) return result;
   std::size_t visible_count = 0;
   for (const auto& e : c.data->entries) if (e.visible) ++visible_count;
@@ -662,6 +666,7 @@ Geometry BuildGeometry(const Config& c, const Model& model, Rect plot, const std
 Geometry InterpolateGeometry(const Geometry& from, const Geometry& to, float progress, ChartInterpolation interpolation) {
   Require(from.marks.size() == to.marks.size(), "Geometry interpolation requires matched marks");
   Geometry result = to;
+  result.reverse_x = result.reverse_y = false;
   // Interpolate in screen space even when numeric domains changed, then reuse the contour builder with
   // identity x mapping and inverted y mapping. Datum indices and values remain those of the target snapshot.
   result.x_domain = {to.plot.x, to.plot.x + to.plot.width};

@@ -180,15 +180,46 @@ ChartAxis ChartAxis::Linear() { return {}; }
 
 ChartAxis ChartAxis::Category() { ChartAxis axis; axis.category_ = true; return axis; }
 
+ChartAxis ChartAxis::Time() {
+  ChartAxis axis;
+  axis.time_ = true;
+  return axis;
+}
+
+ChartAxis ChartAxis::Logarithmic(double base) {
+  charts_detail::Require(std::isfinite(base) && base > 1.0, "Logarithmic base must exceed one");
+  ChartAxis axis;
+  axis.log_base_ = base;
+  return axis;
+}
+
+ChartAxis ChartAxis::Nice(bool value) && {
+  charts_detail::Require(!category_, "Category axes use the supplied category order");
+  nice_ = value;
+  return std::move(*this);
+}
+
+ChartAxis ChartAxis::Reversed(bool value) && {
+  reversed_ = value;
+  return std::move(*this);
+}
+
+ChartAxis ChartAxis::LabelRotation(float degrees) && {
+  charts_detail::Require(std::isfinite(degrees), "Axis label rotation must be finite");
+  rotation_ = std::remainder(degrees, 360.0F);
+  return std::move(*this);
+}
+
 ChartAxis ChartAxis::Domain(ChartNumericDomain value) && {
   charts_detail::Require(!category_, "Category axes do not accept a numeric domain");
   charts_detail::ValidateDomain(value);
+  charts_detail::Require(!log_base_ || value.min > 0, "Logarithmic domains must be positive");
   domain_ = value;
   return std::move(*this);
 }
 
 ChartAxis ChartAxis::IncludeZero(bool value) && {
-  charts_detail::Require(!category_, "IncludeZero is only available for linear axes");
+  charts_detail::Require(!category_ && !time_ && !log_base_, "IncludeZero is only available for linear axes");
   include_zero_ = value;
   return std::move(*this);
 }
@@ -200,10 +231,11 @@ ChartAxis ChartAxis::TickCount(std::size_t value) && {
 }
 
 ChartAxis ChartAxis::Ticks(std::vector<ChartTick> value) && {
-  charts_detail::Require(!category_ && value.size() <= 1000, "Explicit ticks require a linear axis and at most 1000 ticks");
+  charts_detail::Require(!category_ && value.size() <= 1000, "Explicit ticks require a numeric or time axis and at most 1000 ticks");
   double previous = -std::numeric_limits<double>::infinity();
   for (const auto& tick : value) {
     charts_detail::Require(std::isfinite(tick.value) && tick.value > previous, "Explicit ticks must be finite and increasing");
+    charts_detail::Require(!log_base_ || tick.value > 0, "Logarithmic ticks must be positive");
     previous = tick.value;
   }
   ticks_ = std::move(value);
