@@ -290,7 +290,7 @@ void MakeContour(Contour& contour, const Geometry& geometry, ChartInterpolation 
     contour.segments.push_back({start, end, owners[i - 1], owners[i]});
     last = end;
   }
-  if (geometry.kind != Kind::Area) return;
+  if (!contour.area) return;
   // Return along the baseline in reverse order to close the fill while preserving the chosen step direction.
   for (std::size_t n = contour.marks.size(); n > 0; --n) {
     const auto p = marks[contour.marks[n - 1]].source_baseline;
@@ -433,18 +433,82 @@ void ValidateConfig(const Config& c) {
   for (const auto& [key, style] : c.series_styles) {
     Require(std::any_of(c.data->entries.begin(), c.data->entries.end(), [&](const Entry& entry) { return entry.key == key; }),
             "SeriesStyle references an unknown series key");
-    Require(style.index() == c.style.index(), "SeriesStyle does not match its chart component");
+    Require(!c.series.empty() || style.index() == c.style.index(), "SeriesStyle does not match its chart component");
   }
 }
 
 // Only data-space changes invalidate domains and stacks. Sampling, orientation and styling belong to later stages.
 bool SameModel(const Config& a, const Config& b) {
-  return a.data == b.data && a.kind == b.kind && a.area_mode == b.area_mode && a.bar_mode == b.bar_mode &&
+  return a.data == b.data && a.series == b.series && a.secondary.has_value() == b.secondary.has_value() &&
+         (!a.secondary || Access::SameScale(*a.secondary, *b.secondary)) && a.kind == b.kind && a.area_mode == b.area_mode && a.bar_mode == b.bar_mode &&
          a.baseline == b.baseline && Access::SameScale(a.x, b.x) && Access::SameScale(a.y, b.y);
+}
+
+// Stacking uses the same category grid as single-kind charts. Each (kind, axis) pair owns one accumulator.
+static Model ComboModel(const Config& c) {
+  Require(!c.secondary || !Access::Category(*c.secondary), "A secondary axis requires a numeric scale");
+  Model model;
+  const auto count = c.series.size();
+  model.series.resize(count);
+  model.slots.resize(count);
+  model.x = {-0.5, std::max(0.5, static_cast<double>(c.data->categories->size()) - 0.5)};
+  for (bool right : {false, true}) {
+    if (right && !c.secondary) continue;
+    const auto& axis = right ? *c.secondary : c.y;
+    double lo = std::numeric_limits<double>::infinity(), hi = -lo;
+    for (Kind kind : {Kind::Line, Kind::Area, Kind::Bar}) {
+      auto subgroup = std::make_shared<Data>();
+      subgroup->kind = DataKind::Category;
+      subgroup->categories = c.data->categories;
+      std::vector<std::size_t> indices;
+      for (std::size_t i = 0; i < count; ++i) {
+        const auto& entry = c.data->entries[i];
+        const auto& series = c.series[i];
+        if (series.secondary != right || series.kind != kind) continue;
+        if (kind == Kind::Area) {
+          Require(std::isfinite(series.baseline), "Area baseline must be finite");
+          Require(c.area_mode == AreaMode::Unstacked ||
+                  (series.baseline == 0 && series.interpolation != ChartInterpolation::Monotone),
+                  "Stacked areas require a zero baseline and linear or step interpolation");
+          Require(!Access::Base(axis) || series.baseline > 0.0, "Logarithmic areas require a positive baseline");
+        }
+        if (!entry.visible) continue;
+        indices.push_back(i);
+        subgroup->entries.push_back(entry);
+        if (kind == Kind::Bar) model.slots[i] = model.slot_count + (c.bar_mode == BarMode::Grouped ? indices.size() - 1 : 0);
+      }
+      if (indices.empty()) continue;
+      if (kind == Kind::Bar) model.slot_count += c.bar_mode == BarMode::Grouped ? indices.size() : 1;
+      Config group;
+      group.kind = kind;
+      group.data = subgroup;
+      group.x = c.x;
+      group.y = axis;
+      group.bar_mode = c.bar_mode;
+      group.area_mode = c.area_mode;
+      group.baseline = c.series[indices.front()].baseline;
+      auto stacked = BuildModel(group);
+      model.count += stacked.count;
+      if (Percent(group)) { Include(0, lo, hi); Include(1, lo, hi); }
+      for (std::size_t j = 0; j < indices.size(); ++j) {
+        const auto i = indices[j];
+        model.series[i] = std::move(stacked.series[j]);
+        for (auto& sample : model.series[i]) {
+          if (sample.gap) continue;
+          if (kind == Kind::Area && !Stacked(group)) sample.lower = ScaleValue(axis, c.series[i].baseline);
+          if (kind != Kind::Line) Include(sample.lower, lo, hi);
+          Include(sample.upper, lo, hi);
+        }
+      }
+    }
+    (right ? model.secondary : model.y) = ScaleDomain(axis, lo, hi);
+  }
+  return model;
 }
 
 Model BuildModel(const Config& c) {
   ValidateConfig(c);
+  if (!c.series.empty()) return ComboModel(c);
   Model result;
   result.series.resize(c.data->entries.size());
   const double inf = std::numeric_limits<double>::infinity();
@@ -542,10 +606,18 @@ std::optional<Mark> ProjectMark(const Config& c, const Model& model, Rect plot, 
                                 const ModelSample& p, const ChartMarkerStyle& marker,
                                 std::size_t slot, std::size_t visible_count) {
   if (plot.IsEmpty() || p.gap) return {};
-  Mark mark{.series = series, .sample = p.index, .exposed = p.exposed, .normalized = p.normalized};
+  const auto kind = SeriesAt(c, series).kind;
+  const auto& axis = ValueAxis(c, series);
+  const auto domain = SeriesAt(c, series).secondary ? model.secondary : model.y;
+  const bool grouped = c.bar_mode == BarMode::Grouped || !c.series.empty();
+  if (!c.series.empty()) {
+    slot = model.slots[series];
+    visible_count = model.slot_count;
+  }
+  Mark mark{.kind = kind, .series = series, .sample = p.index, .exposed = p.exposed, .normalized = p.normalized};
   const float x = Coordinate(p.x, model.x, plot.x, plot.width, Access::Reversed(c.x));
-  const float y = Coordinate(p.upper, model.y, plot.y + plot.height, -plot.height, Access::Reversed(c.y));
-  const float base = Coordinate(p.lower, model.y, plot.y + plot.height, -plot.height, Access::Reversed(c.y));
+  const float y = Coordinate(p.upper, domain, plot.y + plot.height, -plot.height, Access::Reversed(axis));
+  const float base = Coordinate(p.lower, domain, plot.y + plot.height, -plot.height, Access::Reversed(axis));
   mark.point = {x, y};
   mark.baseline = {x, base};
   // Keep numeric endpoints alongside screen anchors for slope-preserving line and area clipping.
@@ -554,7 +626,7 @@ std::optional<Mark> ProjectMark(const Config& c, const Model& model, Rect plot, 
   mark.area = marker.area.value_or(36.0F);
   mark.shape = marker.shape.value_or(ChartMarkerShape::Circle);
   const auto& raw = c.data->entries[series].index->samples[p.index];
-  if (c.kind == Kind::Scatter && raw.magnitude) {
+  if (kind == Kind::Scatter && raw.magnitude) {
     // Magnitude maps linearly to filled area, not radius; a constant domain uses the area-range midpoint.
     const auto domain = c.size_scale.domain.value_or(model.magnitude);
     const double t = domain.min == domain.max ? 0.5 : std::clamp(Fraction(*raw.magnitude, domain), 0.0, 1.0);
@@ -562,18 +634,18 @@ std::optional<Mark> ProjectMark(const Config& c, const Model& model, Rect plot, 
                                            static_cast<double>(c.size_scale.max_area), t));
   }
   mark.bounds = MarkerBounds(mark.point, mark.area, mark.shape);
-  if (c.kind == Kind::Bar) {
+  if (kind == Kind::Bar) {
     // Group slots belong to visible series, so an absent datum leaves its slot empty without shifting peers.
     const bool horizontal = c.orientation == ChartOrientation::Horizontal;
     const float band = (horizontal ? plot.height : plot.width) /
                        static_cast<float>(std::max<std::size_t>(1, c.data->categories->size()));
-    const float count = c.bar_mode == BarMode::Grouped ? static_cast<float>(visible_count) : 1.0F;
+    const float count = grouped ? static_cast<float>(visible_count) : 1.0F;
     const float thickness = band * 0.8F / count;
-    const float shift = c.bar_mode == BarMode::Grouped ? thickness * (static_cast<float>(slot) + 0.5F - count / 2.0F) : 0.0F;
+    const float shift = grouped ? thickness * (static_cast<float>(slot) + 0.5F - count / 2.0F) : 0.0F;
     if (horizontal) {
       const float cy = Coordinate(p.x, model.x, plot.y, plot.height, Access::Reversed(c.x)) + shift;
-      const float end = Coordinate(p.upper, model.y, plot.x, plot.width, Access::Reversed(c.y));
-      const float start = Coordinate(p.lower, model.y, plot.x, plot.width, Access::Reversed(c.y));
+      const float end = Coordinate(p.upper, domain, plot.x, plot.width, Access::Reversed(axis));
+      const float start = Coordinate(p.lower, domain, plot.x, plot.width, Access::Reversed(axis));
       mark.point = {end, cy};
       mark.baseline = {start, cy};
       mark.bounds = {std::min(start, end), cy - thickness * 0.46F, std::abs(end - start), thickness * 0.92F};
@@ -584,7 +656,7 @@ std::optional<Mark> ProjectMark(const Config& c, const Model& model, Rect plot, 
     }
   }
   // Connected charts retain offscreen anchors for clipping; isolated marks must have visible bounds.
-  if ((c.kind == Kind::Scatter || c.kind == Kind::Bar) && !mark.bounds.Intersects(plot)) return {};
+  if ((kind == Kind::Scatter || kind == Kind::Bar) && !mark.bounds.Intersects(plot)) return {};
   return mark;
 }
 
@@ -627,14 +699,17 @@ Geometry BuildGeometry(const Config& c, const Model& model, Rect plot, const std
     }
     std::sort(indices.begin(), indices.end());
     indices.erase(std::unique(indices.begin(), indices.end()), indices.end());
-    Contour contour{.series = s};
+    const auto series = SeriesAt(c, s);
+    result.y_domain = series.secondary ? model.secondary : model.y;
+    result.reverse_y = Access::Reversed(ValueAxis(c, s));
+    Contour contour{.area = series.kind == Kind::Area, .interpolation = series.interpolation, .series = s};
     std::unordered_set<std::uint64_t> representatives;
     std::optional<double> previous_x;
     auto flush = [&] {
       if (!contour.marks.empty()) {
-        MakeContour(contour, result, c.interpolation);
+        MakeContour(contour, result, series.interpolation);
         result.contours.push_back(std::move(contour));
-        contour = Contour{.series = s};
+        contour = Contour{.area = series.kind == Kind::Area, .interpolation = series.interpolation, .series = s};
       }
     };
     for (auto i : indices) {
@@ -656,14 +731,16 @@ Geometry BuildGeometry(const Config& c, const Model& model, Rect plot, const std
       contour.marks.push_back(result.marks.size());
       result.marks.push_back(mark);
     }
-    if (c.kind == Kind::Line || c.kind == Kind::Area) flush();
+    if (series.kind == Kind::Line || series.kind == Kind::Area) flush();
     ++slot;
   }
+  result.y_domain = model.y;
+  result.reverse_y = Access::Reversed(c.y);
   IndexGeometry(result);
   return result;
 }
 
-Geometry InterpolateGeometry(const Geometry& from, const Geometry& to, float progress, ChartInterpolation interpolation) {
+Geometry InterpolateGeometry(const Geometry& from, const Geometry& to, float progress, ChartInterpolation) {
   Require(from.marks.size() == to.marks.size(), "Geometry interpolation requires matched marks");
   Geometry result = to;
   result.reverse_x = result.reverse_y = false;
@@ -681,7 +758,7 @@ Geometry InterpolateGeometry(const Geometry& from, const Geometry& to, float pro
     out.source_baseline = {out.baseline.x, -out.baseline.y};
     out.area = std::lerp(a.area, b.area, progress);
     // Marker dimensions are nonlinear in area, so recompute bounds instead of interpolating their widths.
-    out.bounds = to.kind == Kind::Bar ?
+    out.bounds = out.kind == Kind::Bar ?
         Rect{std::lerp(a.bounds.x, b.bounds.x, progress), std::lerp(a.bounds.y, b.bounds.y, progress),
              std::lerp(a.bounds.width, b.bounds.width, progress), std::lerp(a.bounds.height, b.bounds.height, progress)} :
         MarkerBounds(out.point, out.area, out.shape);
@@ -690,7 +767,7 @@ Geometry InterpolateGeometry(const Geometry& from, const Geometry& to, float pro
     contour.line.Reset();
     contour.fill.Reset();
     contour.segments.clear();
-    MakeContour(contour, result, interpolation);
+    MakeContour(contour, result, contour.interpolation);
   }
   IndexGeometry(result);
   return result;
@@ -718,7 +795,7 @@ std::optional<std::size_t> Hit(const Geometry& geometry, Point point, float slop
     if (cell == geometry.cells.end()) continue;
     for (auto i : cell->second) {
       const auto& mark = geometry.marks[i];
-      if (kind == Kind::Bar) {
+      if (mark.kind == Kind::Bar) {
         const Point nearest{std::clamp(point.x, mark.bounds.x, mark.bounds.x + mark.bounds.width),
                             std::clamp(point.y, mark.bounds.y, mark.bounds.y + mark.bounds.height)};
         consider(i, Distance(point, nearest));
@@ -736,7 +813,7 @@ std::optional<std::size_t> Hit(const Geometry& geometry, Point point, float slop
         const auto chosen = Distance(point, geometry.marks[a].point) <= Distance(point, geometry.marks[b].point) ? a : b;
         consider(chosen, SegmentDistance(point, segment.start, segment.end));
       }
-      if (kind == Kind::Area && !best && contour.fill.Contains(point, PathFillRule::NonZero)) {
+      if (contour.area && !best && contour.fill.Contains(point, PathFillRule::NonZero)) {
         float distance = std::numeric_limits<float>::infinity();
         for (auto i : contour.marks) {
           const float next = std::abs(point.x - geometry.marks[i].point.x);

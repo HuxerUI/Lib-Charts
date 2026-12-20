@@ -239,6 +239,9 @@ ChartPainter::ChartPainter(BarChartSpec spec)
 ChartPainter::ChartPainter(ScatterChartSpec spec)
     : impl_(std::make_shared<const Impl>(charts_detail::MakeConfig(std::move(spec)))) {}
 
+ChartPainter::ChartPainter(ComboChartSpec spec)
+    : impl_(std::make_shared<const Impl>(charts_detail::MakeConfig(std::move(spec)))) {}
+
 ChartPainter::ChartPainter(PieChartSpec spec) : impl_(std::make_shared<const Impl>(std::move(spec))) {}
 
 void ChartPainter::Paint(PaintContext& paint, Rect bounds, const ChartPaintOptions& options) const {
@@ -271,7 +274,7 @@ void ChartPainter::Paint(PaintContext& paint, Rect bounds, const ChartPaintOptio
         const auto& entry = impl_->cartesian->data->entries[i];
         const float item_opacity = entry.visible ? 1.0F : 0.45F;
         auto swatch_style = DimMarkStyle(presentation->marks[i], item_opacity);
-        const Kind kind = impl_->cartesian->kind;
+        const Kind kind = SeriesAt(*impl_->cartesian, i).kind;
         items.push_back({
             .label = presentation->series_labels[i],
             .swatch_size = {24.0F, 16.0F},

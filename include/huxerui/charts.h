@@ -971,6 +971,73 @@ struct ScatterChartSpec {
   ChartDataLabelOptions data_labels;
 };
 
+/// Selects the independently scaled value axis of a combination series.
+enum class ChartAxisBinding {
+  /// Left value axis.
+  Primary,
+  /// Right value axis, created automatically when needed.
+  Secondary
+};
+
+/// Per-series line configuration in a ComboChart.
+struct LineSeriesOptions {
+  /// Value axis used for projection and formatting.
+  ChartAxisBinding axis = ChartAxisBinding::Primary;
+  /// Path between adjacent nonmissing values.
+  ChartInterpolation interpolation = ChartInterpolation::Linear;
+  /// Overrides the line theme.
+  LineChartStyle style;
+};
+
+/// Per-series column configuration in a ComboChart.
+struct BarSeriesOptions {
+  /// Columns stack only with columns bound to this axis.
+  ChartAxisBinding axis = ChartAxisBinding::Primary;
+  /// Overrides the bar theme.
+  BarChartStyle style;
+};
+
+/// Per-series filled area configuration in a ComboChart.
+struct AreaSeriesOptions {
+  /// Areas stack only with areas bound to this axis.
+  ChartAxisBinding axis = ChartAxisBinding::Primary;
+  /// Stacked areas support linear and step interpolation.
+  ChartInterpolation interpolation = ChartInterpolation::Linear;
+  /// Lower boundary of independent areas. Stacks require zero.
+  double baseline = 0.0;
+  /// Overrides the area theme.
+  AreaChartStyle style;
+};
+
+/// Selects a series representation and its matching style.
+using ComboSeriesOptions = std::variant<LineSeriesOptions, BarSeriesOptions, AreaSeriesOptions>;
+
+/// Shares category centers across columns, lines and areas, with an optional second value scale.
+struct ComboChartSpec {
+  /// Series in legend order.
+  CategoryChartData data{};
+  /// Optional chart heading.
+  StringVariant title;
+  /// Category labels follow the snapshot.
+  ChartAxis x_axis = ChartAxis::Category();
+  /// Left value scale.
+  ChartAxis y_axis = ChartAxis::Linear();
+  /// Right value scale. Unset uses a linear axis without duplicate grid lines when needed.
+  std::optional<ChartAxis> secondary_y_axis;
+  /// Grouping applied independently on each value axis.
+  BarMode bar_mode = BarMode::Grouped;
+  /// Stacking applied independently on each value axis.
+  AreaMode area_mode = AreaMode::Unstacked;
+  /// Stable series keys mapped to overrides. Unspecified series use primary-axis lines.
+  std::unordered_map<std::string, ComboSeriesOptions> series;
+  /// Shared axis, title and background overrides.
+  ChartStyle appearance;
+  /// Series legend placement and interaction.
+  ChartLegendOptions legend;
+  /// Labels for all visible series.
+  ChartDataLabelOptions data_labels;
+};
+
 /// Describes a pie or donut for PieChart or ChartPainter. Only the chart-wide style controls geometry.
 /// Slice overrides are keyed by PieDatum::key. The optional legend is informational.
 struct PieChartSpec {
@@ -1342,6 +1409,34 @@ public:
   ScatterChart SeriesStyle(std::string key, ScatterChartStyle value) &&;
 };
 
+/// Combines categorical series on one or two value axes.
+class ComboChart final : public charts_detail::ChartComponent<ComboChart> {
+public:
+  /// Creates a View with default options for this immutable snapshot.
+  explicit ComboChart(CategoryChartData data);
+
+  /// Shares the static drawing configuration used by ChartPainter.
+  explicit ComboChart(ComboChartSpec spec);
+
+  /// Sets the shared category axis.
+  ComboChart XAxis(ChartAxis value) &&;
+
+  /// Sets the primary value axis.
+  ComboChart YAxis(ChartAxis value) &&;
+
+  /// Sets the right value axis.
+  ComboChart SecondaryYAxis(ChartAxis value) &&;
+
+  /// Replaces the rendering options for an existing series key.
+  ComboChart Series(std::string key, ComboSeriesOptions value) &&;
+
+  /// Sets grouping or stacking for column series.
+  ComboChart BarMode(huxerui::BarMode value) &&;
+
+  /// Sets stacking for area series.
+  ComboChart AreaMode(huxerui::AreaMode value) &&;
+};
+
 /// Displays nonnegative values as proportional circular slices.
 ///
 /// Slice colors use the chart palette selected by stable datum key. SliceStyle() overrides the paint for
@@ -1447,6 +1542,9 @@ public:
   /// @param spec Data and visual options captured by value for subsequent Paint() calls.
   /// @throws std::invalid_argument if the axes, magnitude scale or series keys are invalid.
   explicit ChartPainter(ScatterChartSpec spec);
+
+  /// Captures a validated snapshot for offscreen combo drawing.
+  explicit ChartPainter(ComboChartSpec spec);
 
   /// Creates a reusable pie or donut chart painter.
   /// @param spec Data and visual options captured by value for subsequent Paint() calls.

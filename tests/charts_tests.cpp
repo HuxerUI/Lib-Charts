@@ -65,6 +65,24 @@ void ScaleTests() {
   Reject([] { Discard(ChartPainter(BarChartSpec{.value_axis = ChartAxis::Logarithmic()})); });
 }
 
+void ComboTests() {
+  ComboChartSpec spec{.data = Categories(), .secondary_y_axis = ChartAxis::Linear().Domain({-20, 100}),
+                      .series = {{"first", BarSeriesOptions{}},
+                                 {"second", LineSeriesOptions{.axis = ChartAxisBinding::Secondary}}}};
+  auto config = MakeConfig(ComboChartSpec(spec));
+  const auto model = BuildModel(config);
+  Check(model.y == ChartNumericDomain{-5, 20} && model.secondary.max == 100, "Independent value axes");
+  const auto geometry = BuildGeometry(config, model, {0, 0, 300, 120}, std::vector<ChartMarkerStyle>(2));
+  Check(geometry.marks.size() == 6 && geometry.contours.size() == 1, "Mixed mark families");
+  Check(geometry.marks[0].point.x == geometry.marks[3].point.x && geometry.marks[3].point.y == 70, "Shared centers");
+  Check(Hit(geometry, {50, 85}, 0) == 0, "Bar hit inside a combo");
+  spec.series["second"] = BarSeriesOptions{};
+  spec.bar_mode = BarMode::Stacked;
+  Check(BuildModel(MakeConfig(ComboChartSpec(spec))).y == ChartNumericDomain{-20, 60}, "Combo stack");
+  spec.series["bad"] = LineSeriesOptions{};
+  Reject([&] { Discard(ChartPainter(spec)); });
+}
+
 void DataTests() {
   Reject([] { XYChartData({XYSeries("s", "S", {{"a", 1, 2}, {"b", 1, 3}})}); });
   Reject([] { XYChartData({XYSeries("s", "S", {{"a", 0, 2}, {"a", 1, 3}})}); });
@@ -1798,6 +1816,7 @@ void OffscreenPainterTests() {
 int main() {
   try {
     ScaleTests();
+    ComboTests();
     DataTests();
     GeometryTests();
     ProjectionTests();

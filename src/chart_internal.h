@@ -92,7 +92,25 @@ struct PieConfig : PieChartSpec {
 using SeriesStyle = std::variant<LineChartStyle, AreaChartStyle, BarChartStyle, ScatterChartStyle>;
 
 /// Common Cartesian drawing inputs after axis inference and chart-specific defaults.
+struct SeriesLayout {
+  /// Rendering and stacking group for this input series.
+  Kind kind = Kind::Line;
+  /// Whether the series uses the right scale.
+  bool secondary = false;
+  /// Upper boundary interpolation.
+  ChartInterpolation interpolation = ChartInterpolation::Linear;
+  /// Lower value for independent areas.
+  double baseline = 0.0;
+
+  bool operator==(const SeriesLayout&) const = default;
+};
+
 struct Config {
+  /// Optional second value axis shared by all right-bound series.
+  std::optional<ChartAxis> secondary;
+  /// Combo options indexed in snapshot order. Empty for homogeneous plots.
+  std::vector<SeriesLayout> series;
+
   Kind kind = Kind::Line;
   std::shared_ptr<const Data> data;
   ChartAxis x = ChartAxis::Linear();
@@ -114,6 +132,15 @@ struct Config {
   std::shared_ptr<const ChartDataLabelOptions> data_labels;
 };
 
+inline SeriesLayout SeriesAt(const Config& c, std::size_t series) {
+  if (!c.series.empty()) return c.series[series];
+  return {c.kind, false, c.interpolation, c.baseline};
+}
+
+inline const ChartAxis& ValueAxis(const Config& c, std::size_t series) {
+  return SeriesAt(c, series).secondary ? *c.secondary : c.y;
+}
+
 /// Adds interaction and composition options to the Cartesian drawing inputs.
 struct ViewConfig : Config {
   /// Application-controlled selection, independent of hover and keyboard focus.
@@ -125,6 +152,8 @@ struct ViewConfig : Config {
   /// Summary override and virtual datum budget for the plotting surface.
   ChartAccessibilityOptions accessibility;
 };
+
+Config MakeConfig(ComboChartSpec&& spec);
 
 Config MakeConfig(LineChartSpec&& spec);
 
@@ -148,6 +177,11 @@ struct Model {
   ChartNumericDomain x;
   ChartNumericDomain y;
   ChartNumericDomain magnitude;
+  /// Independent right scale in projection space.
+  ChartNumericDomain secondary;
+  /// Column slot per series and total width in slots across both axes.
+  std::vector<std::size_t> slots;
+  std::size_t slot_count = 0;
   std::size_t count = 0;
 };
 
@@ -156,6 +190,8 @@ struct NumericPoint {
   double y = 0.0;
 };
 struct Mark {
+  /// Resolved shape family used by hit testing and highlighting.
+  Kind kind = Kind::Line;
   std::size_t series = 0;
   std::size_t sample = 0;
   Point point;
@@ -175,6 +211,10 @@ struct CurveSegment {
   std::size_t end_mark = 0;
 };
 struct Contour {
+  /// Whether to close the lower boundary for this series.
+  bool area = false;
+  /// Per-series shape retained across animation frames.
+  ChartInterpolation interpolation = ChartInterpolation::Linear;
   std::size_t series = 0;
   std::vector<std::size_t> marks;
   Path line;
@@ -241,6 +281,9 @@ struct Presentation {
   std::string x_title;
   /// Logical y-axis title, horizontal for horizontal bars.
   std::string y_title;
+  /// Resolved right-axis title and explicit label overrides.
+  std::string secondary_title;
+  std::vector<std::optional<std::string>> secondary_tick_labels;
   /// Message displayed when the model contains no visible data.
   std::string empty_label;
   /// Localized names in legend order.
@@ -283,6 +326,8 @@ struct CartesianSurfaceLayout {
   std::vector<TickLayout> x_ticks;
   /// Ticks on the vertical screen axis in top-to-bottom order.
   std::vector<TickLayout> y_ticks;
+  /// Measured right-axis ticks in screen order.
+  std::vector<TickLayout> secondary_ticks;
   /// Projected marks, contours and hit-test index for the plot.
   Geometry geometry;
   /// True when text was measured for positioned glyph runs.

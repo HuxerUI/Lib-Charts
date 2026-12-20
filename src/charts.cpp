@@ -1,5 +1,7 @@
 #include "chart_internal.h"
 
+#include <algorithm>
+
 namespace huxerui::charts_detail {
 
 namespace {
@@ -31,6 +33,42 @@ template <class Spec> Config CurveConfig(Kind kind, Spec& spec) {
 }
 
 } // namespace
+
+void SetComboSeries(Config& c, const std::string& key, ComboSeriesOptions value) {
+  const auto& entries = c.data->entries;
+  auto it = std::find_if(entries.begin(), entries.end(), [&](const Entry& entry) { return entry.key == key; });
+  Require(it != entries.end(), "ComboChart references an unknown series");
+  auto& series = c.series[static_cast<std::size_t>(it - entries.begin())];
+  series = {};
+  std::visit([&](auto& option) {
+    series.secondary = option.axis == ChartAxisBinding::Secondary;
+    if constexpr (requires { option.interpolation; }) series.interpolation = option.interpolation;
+    else series.kind = Kind::Bar;
+    if constexpr (requires { option.baseline; }) {
+      series.kind = Kind::Area;
+      series.baseline = option.baseline;
+    }
+    c.series_styles[key] = std::move(option.style);
+  }, value);
+  if (series.secondary && !c.secondary) c.secondary = ChartAxis::Linear().Grid(false);
+}
+
+Config MakeConfig(ComboChartSpec&& spec) {
+  Config c;
+  c.data = Access::DataOf(spec.data);
+  c.title = std::move(spec.title);
+  c.appearance = std::move(spec.appearance);
+  c.x = std::move(spec.x_axis);
+  c.y = std::move(spec.y_axis);
+  c.secondary = std::move(spec.secondary_y_axis);
+  c.bar_mode = spec.bar_mode;
+  c.area_mode = spec.area_mode;
+  c.series.resize(c.data->entries.size());
+  for (auto& [key, options] : spec.series) SetComboSeries(c, key, std::move(options));
+  c.legend = spec.legend;
+  if (spec.data_labels.visible) c.data_labels = std::make_shared<const ChartDataLabelOptions>(std::move(spec.data_labels));
+  return c;
+}
 
 Config MakeConfig(LineChartSpec&& spec) {
   return CurveConfig(Kind::Line, spec);
@@ -106,6 +144,7 @@ template <class D> D ChartComponent<D>::DataLabels(ChartDataLabelOptions value) 
   return Change([&](Config& c) { c.data_labels = std::make_shared<const ChartDataLabelOptions>(std::move(value)); });
 }
 
+template class ChartComponent<ComboChart>;
 template class ChartComponent<LineChart>;
 template class ChartComponent<AreaChart>;
 template class ChartComponent<BarChart>;
@@ -197,6 +236,35 @@ ScatterChart ScatterChart::Style(ScatterChartStyle value) && { return Change([&]
 
 ScatterChart ScatterChart::SeriesStyle(std::string key, ScatterChartStyle value) && {
   return Change([&](Config& c) { c.series_styles[std::move(key)] = std::move(value); });
+}
+
+ComboChart::ComboChart(CategoryChartData data) : ComboChart(ComboChartSpec{.data = std::move(data)}) {}
+
+ComboChart::ComboChart(ComboChartSpec spec)
+    : ChartComponent(std::make_shared<ViewConfig>(MakeConfig(std::move(spec)))) {}
+
+ComboChart ComboChart::XAxis(ChartAxis value) && {
+  return Change([&](Config& c) { c.x = std::move(value); });
+}
+
+ComboChart ComboChart::YAxis(ChartAxis value) && {
+  return Change([&](Config& c) { c.y = std::move(value); });
+}
+
+ComboChart ComboChart::SecondaryYAxis(ChartAxis value) && {
+  return Change([&](Config& c) { c.secondary = std::move(value); });
+}
+
+ComboChart ComboChart::Series(std::string key, ComboSeriesOptions value) && {
+  return Change([&](Config& c) { charts_detail::SetComboSeries(c, key, std::move(value)); });
+}
+
+ComboChart ComboChart::BarMode(huxerui::BarMode value) && {
+  return Change([&](Config& c) { c.bar_mode = value; });
+}
+
+ComboChart ComboChart::AreaMode(huxerui::AreaMode value) && {
+  return Change([&](Config& c) { c.area_mode = value; });
 }
 
 PieChart::PieChart(PieChartData data) : PieChart(PieChartSpec{.data = std::move(data)}) {}

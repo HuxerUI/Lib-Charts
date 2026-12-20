@@ -98,11 +98,11 @@ Size LabelExtent(const TickLayout& tick, float rotation) {
 }
 
 std::vector<TickLayout> Ticks(const ChartAxis& axis, ChartNumericDomain domain, float length,
-                            const Presentation& p, bool x, TextMeasurer* measurer) {
+                            const Presentation& p, bool x, TextMeasurer* measurer, bool secondary = false) {
   // Tick count is a density hint. LayoutCartesianSurface performs final label collision checks using measured text.
   std::vector<TickLayout> result;
   if (!Access::Visible(axis)) return result;
-  const auto& explicit_labels = x ? p.x_tick_labels : p.y_tick_labels;
+  const auto& explicit_labels = secondary ? p.secondary_tick_labels : x ? p.x_tick_labels : p.y_tick_labels;
   if (Access::Category(axis)) {
     const auto count = p.categories.size();
     const auto budget = std::max<std::size_t>(2, std::min<std::size_t>(Access::Count(axis), static_cast<std::size_t>(std::max(2.0F, length / 32.0F))));
@@ -178,7 +178,7 @@ std::string FormatDataLabel(const Config& c, const Mark& mark) {
     if constexpr (requires { value.value; }) return value.value;
     else return value.y;
   }, info.value);
-  return Format(c.y, raw);
+  return Format(ValueAxis(c, mark.series), raw);
 }
 
 void DrawAxisLabel(PaintContext& paint, const Presentation& p, const TickLayout& tick,
@@ -213,16 +213,26 @@ void PaintCartesianMarks(PaintContext& paint, const Presentation& p, const Geome
   // Explicit plot-wide brush bounds keep gradients continuous across separately clipped contours and bars.
   for (const auto& contour : geometry.contours) {
     const auto& style = p.marks[contour.series];
-    if (c.kind == Kind::Area) paint.FillPath(contour.fill, WithOpacity(style.fill, opacity), geometry.plot);
+    if (!contour.area) continue;
+    paint.FillPath(contour.fill, WithOpacity(style.fill, opacity), geometry.plot);
     paint.StrokePath(contour.line, WithOpacity(style.stroke, opacity), geometry.plot, style.stroke_style);
   }
   for (const auto& mark : geometry.marks) {
     const auto& style = p.marks[mark.series];
-    if (c.kind == Kind::Bar) {
+    if (mark.kind == Kind::Bar) {
       const auto path = BarPath(mark, c.orientation, style.corner_radius);
       paint.FillPath(path, WithOpacity(style.fill, opacity), geometry.plot);
       paint.StrokePath(path, WithOpacity(style.stroke, opacity), geometry.plot, style.stroke_style);
-    } else if (style.marker.visible.value_or(false) && mark.area > 0.0F) {
+    }
+  }
+  for (const auto& contour : geometry.contours) {
+    if (contour.area) continue;
+    const auto& style = p.marks[contour.series];
+    paint.StrokePath(contour.line, WithOpacity(style.stroke, opacity), geometry.plot, style.stroke_style);
+  }
+  for (const auto& mark : geometry.marks) {
+    const auto& style = p.marks[mark.series];
+    if (mark.kind != Kind::Bar && style.marker.visible.value_or(false) && mark.area > 0.0F) {
       const auto path = MarkerPath(mark.point, mark.area, mark.shape);
       paint.FillPath(path, WithOpacity(*style.marker.fill, opacity));
       paint.StrokePath(path, WithOpacity(*style.marker.stroke, opacity), *style.marker.stroke_style);
@@ -240,11 +250,11 @@ void PaintCartesianDataLabels(PaintContext& paint, const Presentation& p, const 
   const Rect plot = layout.plot;
   if (bounds.IsEmpty() || plot.IsEmpty()) return;
   const bool horizontal_bar = c.kind == Kind::Bar && c.orientation == ChartOrientation::Horizontal;
-  const bool stacked_bar = c.kind == Kind::Bar && c.bar_mode != BarMode::Grouped;
+  const bool stacked_bar = c.bar_mode != BarMode::Grouped;
   std::vector<Rect> placed;
   for (const auto& mark : layout.geometry.marks) {
-    if (c.kind != Kind::Bar && !plot.Contains(mark.point)) continue;
-    if (c.kind == Kind::Bar && !mark.bounds.Intersects(plot)) continue;
+    if (mark.kind != Kind::Bar && !plot.Contains(mark.point)) continue;
+    if (mark.kind == Kind::Bar && !mark.bounds.Intersects(plot)) continue;
     const std::string text = FormatDataLabel(c, mark);
     if (text.empty()) continue;
     const auto metrics = MeasureChartTextRun(text, label_style, p.shaping, measurer);
@@ -252,7 +262,7 @@ void PaintCartesianDataLabels(PaintContext& paint, const Presentation& p, const 
     const float h = std::max(8.0F, metrics.font_metrics.LineHeight());
     Rect box{};
     TextAlign align = TextAlign::Center;
-    if (c.kind == Kind::Bar) {
+    if (mark.kind == Kind::Bar) {
       if (stacked_bar && !mark.exposed) {
         if (mark.bounds.width < w + 2.0F || mark.bounds.height < h + 2.0F) continue;
         box = {mark.bounds.x + (mark.bounds.width - w) * 0.5F,
@@ -323,7 +333,8 @@ public:
         previous.scatter_sampling != next.scatter_sampling || previous.size_scale != next.size_scale ||
         !SameMarkerGeometry(spec_.presentation->markers, spec.presentation->markers);
     dirty_layout_ = dirty_layout_ || changed_geometry || !Access::Equal(previous.x, next.x) ||
-        !Access::Equal(previous.y, next.y) || spec_.presentation->style.axis != spec.presentation->style.axis ||
+        !Access::Equal(previous.y, next.y) ||
+        (previous.secondary && next.secondary && !Access::Equal(*previous.secondary, *next.secondary)) || spec_.presentation->style.axis != spec.presentation->style.axis ||
         spec_.presentation->categories != spec.presentation->categories ||
         spec_.presentation->shaping != spec.presentation->shaping ||
         previous.data_labels != next.data_labels;
@@ -579,7 +590,7 @@ private:
     const auto& mark = layout_.geometry.marks[*found];
     const auto& style = P().marks[mark.series];
     Path outline;
-    if (C().kind == Kind::Bar) {
+    if (mark.kind == Kind::Bar) {
       outline = BarPath(mark, C().orientation, style.corner_radius);
     } else {
       const bool visible = style.marker.visible.value_or(false) && mark.area > 0.0F;
@@ -637,7 +648,7 @@ private:
     const auto clipped = [](const Geometry& geometry) {
       return !geometry.contours.empty() && std::any_of(geometry.marks.begin(), geometry.marks.end(), [&](const Mark& mark) {
         return !geometry.plot.Contains(mark.point) ||
-               (geometry.kind == Kind::Area && !geometry.plot.Contains(mark.baseline));
+               (mark.kind == Kind::Area && !geometry.plot.Contains(mark.baseline));
       });
     };
     // Clipping can change path topology; fade instead of morphing saturated offscreen anchors.
@@ -681,7 +692,7 @@ private:
       if (C().data->entries[mark.series].key != identity.series_key) continue;
       auto sample = C().data->entries[mark.series].index->by_key.find(identity.datum_key);
       if (sample != C().data->entries[mark.series].index->by_key.end() && sample->second == mark.sample &&
-          (layout_.plot.Contains(mark.point) || (C().kind == Kind::Bar && mark.bounds.Intersects(layout_.plot)))) return i;
+          (layout_.plot.Contains(mark.point) || (mark.kind == Kind::Bar && mark.bounds.Intersects(layout_.plot)))) return i;
     }
     return {};
   }
@@ -699,9 +710,11 @@ private:
   std::optional<Mark> Project(std::size_t series, std::size_t sample) const {
     const auto& p = model_.series[series][sample];
     if (p.gap || p.x < model_.x.min || p.x > model_.x.max) return {};
-    if (C().kind == Kind::Bar) {
-      if (std::max(p.lower, p.upper) < model_.y.min || std::min(p.lower, p.upper) > model_.y.max) return {};
-    } else if (p.upper < model_.y.min || p.upper > model_.y.max) return {};
+    const auto options = SeriesAt(C(), series);
+    const auto domain = options.secondary ? model_.secondary : model_.y;
+    if (options.kind == Kind::Bar) {
+      if (std::max(p.lower, p.upper) < domain.min || std::min(p.lower, p.upper) > domain.max) return {};
+    } else if (p.upper < domain.min || p.upper > domain.max) return {};
     // Project only the requested mark, preserving group slots without rebuilding paths or the hit index.
     std::size_t slot = 0;
     std::size_t visible_count = 0;
@@ -787,10 +800,10 @@ private:
         const auto& sample = C().data->entries[info.series_index].index->samples[
             C().data->entries[info.series_index].index->by_key.at(info.identity.datum_key)];
         context.position_text = P().categories[static_cast<std::size_t>(sample.x)];
-        context.value_text = Format(C().y, value.value);
+        context.value_text = Format(ValueAxis(C(), info.series_index), value.value);
       } else {
         context.position_text = Format(C().x, value.x);
-        context.value_text = Format(C().y, value.y);
+        context.value_text = Format(ValueAxis(C(), info.series_index), value.y);
         if constexpr (requires { value.magnitude; }) if (value.magnitude) context.value_text += " · " + Number(*value.magnitude);
       }
     }, info.value);
@@ -838,7 +851,7 @@ private:
     auto add = [&](std::size_t index) {
       if (semantic_marks_.size() >= C().accessibility.max_data_nodes || !selected.insert(index).second) return;
       const auto& mark = layout_.geometry.marks[index];
-      if (!layout_.plot.Contains(mark.point) && !(C().kind == Kind::Bar && mark.bounds.Intersects(layout_.plot))) return;
+      if (!layout_.plot.Contains(mark.point) && !(mark.kind == Kind::Bar && mark.bounds.Intersects(layout_.plot))) return;
       const auto identity = Info(index).identity;
       auto id = StableHash(IdentityKey(identity));
       // Reserve zero and resolve the unlikely hash collision within this chart's exposed semantic children.
@@ -933,6 +946,11 @@ std::shared_ptr<const Presentation> ResolvePresentation(
   out->title = ChartText(c.title);
   out->x_title = ChartText(Access::Title(c.x));
   out->y_title = ChartText(Access::Title(c.y));
+  if (c.secondary) {
+    out->secondary_title = ChartText(Access::Title(*c.secondary));
+    for (const auto& tick : Access::Ticks(*c.secondary))
+      out->secondary_tick_labels.push_back(tick.label ? std::optional(ChartText(*tick.label)) : std::nullopt);
+  }
   out->shaping = shaping;
   out->reduced_motion = theme.motion.reduced_motion;
   out->empty_label = std::move(empty_label);
@@ -944,22 +962,23 @@ std::shared_ptr<const Presentation> ResolvePresentation(
     const auto color = palette[StableHash(e.key) % palette.size()];
     auto area_color = color;
     area_color.alpha *= 0.28F;
-    MarkStyle style{.fill = c.kind == Kind::Area ? Brush(area_color) : Brush(color), .stroke = color};
+    const auto kind = SeriesAt(c, out->marks.size()).kind;
+    MarkStyle style{.fill = kind == Kind::Area ? Brush(area_color) : Brush(color), .stroke = color};
     style.marker.shape = static_cast<ChartMarkerShape>((StableHash(e.key) / palette.size()) % 5);
-    style.marker.visible = c.kind == Kind::Scatter;
+    style.marker.visible = kind == Kind::Scatter;
     style.marker.area = 36.0F;
     style.marker.stroke_style = StrokeStyle{.width = 1.0F};
     // Apply theme, component and keyed overrides in order; the plot and legend consume this same final style.
-    switch (c.kind) {
+    switch (kind) {
       case Kind::Line: Merge(style, charts.line); break;
       case Kind::Area: Merge(style, charts.area); break;
       case Kind::Bar: Merge(style, charts.bar); break;
       case Kind::Scatter: Merge(style, charts.scatter); break;
     }
-    Merge(style, c.style);
+    if (c.series.empty()) Merge(style, c.style);
     if (auto found = c.series_styles.find(e.key); found != c.series_styles.end()) Merge(style, found->second);
     // Derive unspecified marker brushes last so they follow any overridden series fill or stroke.
-    if (!style.marker.fill) style.marker.fill = c.kind == Kind::Line ? style.stroke : style.fill;
+    if (!style.marker.fill) style.marker.fill = kind == Kind::Line ? style.stroke : style.fill;
     if (!style.marker.stroke) style.marker.stroke = style.stroke;
     Nonnegative(*style.marker.area);
     Nonnegative(style.corner_radius);
@@ -999,6 +1018,15 @@ CartesianSurfaceLayout LayoutCartesianSurface(
   if (!xtitle.empty() && Access::Visible(horizontal_axis)) bottom += std::min(20.0F, bounds.height * 0.1F);
   float top = !ytitle.empty() && Access::Visible(vertical_axis) ? std::min(24.0F, bounds.height * 0.15F) : 6.0F;
   float right = 8.0F;
+  if (c.secondary && Access::Visible(*c.secondary)) {
+    out.secondary_ticks = Ticks(*c.secondary, model.secondary, bounds.height, p, false, measurer, true);
+    if (!p.secondary_title.empty()) top = std::max(top, std::min(24.0F, bounds.height * 0.15F));
+    if (Access::Labels(*c.secondary)) {
+      for (const auto& tick : out.secondary_ticks)
+        right = std::max(right, LabelExtent(tick, Access::Rotation(*c.secondary)).width + 10.0F);
+      right = std::min(right, bounds.width * 0.3F);
+    }
+  }
   if (c.data_labels && c.data_labels->visible) {
     const auto& label_style = c.data_labels->text.value_or(*p.style.axis.text);
     const float dl_height = MeasureChartTextRun("0", label_style, p.shaping, measurer).font_metrics.LineHeight();
@@ -1028,6 +1056,16 @@ CartesianSurfaceLayout LayoutCartesianSurface(
     const auto [width, height] = LabelExtent(t, Access::Rotation(vertical_axis));
     t.show_label = vertical_labels && width + 8.0F <= left && t.position - height / 2 >= last_bottom;
     if (t.show_label) last_bottom = t.position + height / 2 + 4.0F;
+  }
+  if (c.secondary) {
+    float last_top = std::numeric_limits<float>::infinity();
+    for (auto& tick : out.secondary_ticks) {
+      const auto extent = LabelExtent(tick, Access::Rotation(*c.secondary));
+      tick.position = out.plot.y + (1 - static_cast<float>(AxisFraction(*c.secondary, tick.value, model.secondary))) * out.plot.height;
+      tick.show_label = Access::Labels(*c.secondary) && extent.width + 8 <= right &&
+                        tick.position + extent.height / 2 <= last_top;
+      if (tick.show_label) last_top = tick.position - extent.height / 2 - 4;
+    }
   }
   return out;
 }
@@ -1078,11 +1116,25 @@ void PaintCartesianSurface(PaintContext& paint, const Presentation& p, const Mod
                     TextAlign::Trailing);
     }
   }
+  if (c.secondary && Access::Visible(*c.secondary)) {
+    const float edge = plot.x + plot.width;
+    paint.DrawLine({edge, plot.y}, {edge, plot.y + plot.height}, *p.style.axis.line, stroke);
+    for (const auto& tick : layout.secondary_ticks) {
+      if (Access::Grid(*c.secondary)) paint.DrawLine({plot.x, tick.position}, {edge, tick.position}, *p.style.axis.grid, stroke);
+      paint.DrawLine({edge, tick.position}, {edge + 4, tick.position}, *p.style.axis.line, stroke);
+      if (tick.show_label) {
+        const float angle = Access::Rotation(*c.secondary);
+        DrawRotatedLabel(paint, p, tick, {edge + 8 + LabelExtent(tick, angle).width / 2, tick.position}, angle, layout.exact_metrics);
+      }
+    }
+    paint.DrawText({plot.x + plot.width / 2, bounds.y, plot.width / 2, 20}, p.secondary_title,
+                   *p.style.axis.text, {.shaping = p.shaping, .align = TextAlign::Trailing, .wrap = TextWrap::NoWrap});
+  }
   if (Access::Visible(xa)) paint.DrawLine({plot.x, plot.y + plot.height}, {plot.x + plot.width, plot.y + plot.height}, *p.style.axis.line, stroke);
   if (Access::Visible(ya)) paint.DrawLine({plot.x, plot.y}, {plot.x, plot.y + plot.height}, *p.style.axis.line, stroke);
   if (Access::Visible(xa)) paint.DrawText({plot.x, bounds.y + bounds.height - 19.0F, plot.width, 19.0F},
       horizontal ? p.y_title : p.x_title, *p.style.axis.text, {.shaping = p.shaping, .align = TextAlign::Center, .wrap = TextWrap::NoWrap});
-  if (Access::Visible(ya)) paint.DrawText({plot.x, bounds.y, plot.width, 20.0F}, horizontal ? p.x_title : p.y_title,
+  if (Access::Visible(ya)) paint.DrawText({plot.x, bounds.y, p.secondary_title.empty() ? plot.width : plot.width / 2, 20.0F}, horizontal ? p.x_title : p.y_title,
       *p.style.axis.text, {.shaping = p.shaping, .wrap = TextWrap::NoWrap});
   {
     ClipGuard plot_clip(paint, plot);
@@ -1152,7 +1204,7 @@ void PaintLegendSwatch(PaintContext& paint, Size size, Kind kind, const MarkStyl
     for (std::size_t i = 0; i < config->data->entries.size(); ++i) {
       const auto& entry = config->data->entries[i];
       View label = Row {
-        Canvas([style = presentation->marks[i], kind = config->kind](PaintContext& paint, Size size) {
+        Canvas([style = presentation->marks[i], kind = SeriesAt(*config, i).kind](PaintContext& paint, Size size) {
           PaintLegendSwatch(paint, size, kind, style);
         }).With(Frame{.width = 24.0F, .height = 16.0F}),
         Text(presentation->series_labels[i]).Style(*presentation->style.legend.text),
