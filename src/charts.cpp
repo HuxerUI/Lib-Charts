@@ -288,6 +288,22 @@ template <class F> PieChart PieChart::Change(F&& update) {
   return std::move(*this);
 }
 
+PieChart PieChart::Selection(std::optional<ChartDatumIdentity> value) && {
+  return Change([&](auto& c) { c.selection = std::move(value); });
+}
+
+PieChart PieChart::Tooltip(ChartTooltipOptions value) && {
+  return Change([&](auto& c) { c.tooltip = std::move(value); });
+}
+
+PieChart PieChart::Animation(ChartAnimationOptions value) && {
+  return Change([&](auto& c) { c.animation = value; });
+}
+
+PieChart PieChart::StartAngle(float degrees) && {
+  return Change([&](auto& c) { c.start_angle = degrees; });
+}
+
 PieChart PieChart::Title(StringVariant value) && {
   return Change([&](charts_detail::PieConfig& config) { config.title = std::move(value); });
 }

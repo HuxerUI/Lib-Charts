@@ -90,6 +90,12 @@ std::optional<std::size_t> DefaultActiveSlice(const PiePresentation& p) {
 struct PieSurface {
   /// Resolved text and slices in the order used for hover tracking.
   std::shared_ptr<const PiePresentation> presentation;
+  /// Retained View input and the anchored popup services for this chart.
+  std::shared_ptr<const PieConfig> config;
+  PopupHandle popup;
+  ViewHandle target;
+  TooltipStyle tooltip;
+  std::string summary;
   class Extension;
 };
 
@@ -99,29 +105,49 @@ public:
     SyncMotion();
   }
 
+  ~Extension() override { Dismiss(); }
+
   void Update(ViewNode&, const PieSurface& spec) {
+    if (spec.config->animation.enabled && spec.config->data != spec_.config->data && !spec.presentation->reduced_motion) {
+      reveal_.Set(0.0F);
+      reveal_.AnimateTo(1.0F, spec.config->animation.update);
+    }
     spec_ = spec;
+    if (cursor_ && !Find(cursor_)) cursor_.reset();
+    pending_ = true;
     SyncMotion();
     dirty_ = true;
     InvalidatePaint(PaintInvalidation::Both);
   }
 
-  PaintInvalidation PrepareGeometry(ViewNode& node, TextMeasurer&) override {
+  PaintInvalidation PrepareGeometry(ViewNode& node, TextMeasurer& measurer) override {
     const auto bounds = node.ContentBounds();
     if (bounds == layout_.bounds && !dirty_) return PaintInvalidation::None;
     dirty_ = false;
-    layout_ = LayoutPieSurface(P(), bounds);
+    layout_ = LayoutPieSurface(P(), bounds, &measurer);
+    InvalidateSemantics();
     if (pointer_) SetHover(node.IsEnabled() ? Hit(*pointer_) : std::nullopt);
     return PaintInvalidation::Both;
   }
 
   FrameResult OnFrame(ViewNode& node, const FrameInfo& frame) override {
-    if (!node.IsEnabled()) { pointer_.reset(); SetHover(std::nullopt); }
+    enabled_ = node.IsEnabled();
+    if (!enabled_) { pointer_.reset(); cursor_.reset(); pressed_.reset(); SetHover(std::nullopt); Dismiss(); }
+    if (pending_ && !dirty_) {
+      pending_ = false;
+      if (reported_ != hovered_) {
+        reported_ = hovered_;
+        const auto hit = Find(hovered_);
+        EmitEvent<ChartEvents::HoverChanged>(hit ? std::optional(Info(*hit)) : std::nullopt);
+      }
+      ShowDetails();
+    }
     auto policy = frame;
     policy.reduced_motion = policy.reduced_motion || P().reduced_motion;
     auto label = color_progress_.Advance(policy);
-    bool changed = label.changed;
-    bool running = label.needs_frame;
+    const auto reveal = reveal_.Advance(policy);
+    bool changed = label.changed || reveal.changed;
+    bool running = label.needs_frame || reveal.needs_frame || pending_;
     for (auto& [key, motion] : motions_) {
       const auto next = motion.Advance(policy);
       changed = changed || next.changed;
@@ -129,15 +155,107 @@ public:
     }
     if (changed) InvalidatePaint(PaintInvalidation::Both);
     // Geometry is prepared after OnFrame and may retarget hover without a new pointer event.
-    const bool rehit = P().rounded && pointer_ && (dirty_ || node.ContentBounds() != layout_.bounds);
+    const bool rehit = pointer_ && (dirty_ || node.ContentBounds() != layout_.bounds);
     return {.needs_frame = running || rehit};
   }
 
-  bool HoverHitTest(ViewNode&, Point point) const override { return P().rounded && layout_.bounds.Contains(point); }
+  bool HoverHitTest(ViewNode&, Point point) const override { return layout_.bounds.Contains(point); }
 
   void OnHover(ViewNode& node, const HoverEvent& event) override {
     pointer_ = event.type == HoverEventType::Leave ? std::nullopt : std::optional(event.position);
     SetHover(pointer_ && node.IsEnabled() ? Hit(*pointer_) : std::nullopt);
+  }
+
+  bool HitTest(ViewNode&, Point point) const override { return Hit(point).has_value(); }
+
+  PointerResult OnPointer(ViewNode& node, const PointerEvent& event) override {
+    if (!node.IsEnabled() || event.type == PointerEventType::Cancel) {
+      pressed_.reset();
+      return PointerResult::Ignored;
+    }
+    if (event.type == PointerEventType::Down) {
+      pressed_.reset();
+      const auto hit = Hit(event.position);
+      if (!hit || event.changed_button != PointerButton::Primary || event.pressed_buttons != PointerButton::Primary)
+        return PointerResult::Ignored;
+      down_ = event.position;
+      pointer_id_ = event.pointer_id;
+      pressed_ = P().slices[*hit].key;
+      return PointerResult::Observe;
+    }
+    if (!pressed_ || pointer_id_ != event.pointer_id) return PointerResult::Ignored;
+    if (event.type == PointerEventType::Move && event.pressed_buttons == PointerButton::Primary &&
+        std::hypot(event.position.x - down_.x, event.position.y - down_.y) <= 8) return PointerResult::Observe;
+    const auto key = std::exchange(pressed_, std::nullopt);
+    const auto hit = Hit(event.position);
+    if (event.type != PointerEventType::Up || event.changed_button != PointerButton::Primary ||
+        event.pressed_buttons != PointerButton::None || !hit || key != P().slices[*hit].key) return PointerResult::Ignored;
+    MoveCursor(*hit, true);
+    return PointerResult::Handled;
+  }
+
+  void OnFocusChanged(ViewNode&, bool focused, bool) override {
+    if (focused) return;
+    cursor_.reset();
+    Dismiss();
+    InvalidatePaint(PaintInvalidation::Both);
+  }
+
+  bool OnKey(ViewNode& node, const KeyEvent& event) override {
+    if (!node.IsEnabled() || event.type != KeyEventType::Down || event.modifiers.control ||
+        event.modifiers.alt || event.modifiers.meta) return false;
+    if (event.key == Key::Escape) {
+      cursor_.reset();
+      Dismiss();
+      InvalidatePaint(PaintInvalidation::Both);
+      return true;
+    }
+    auto current = Find(cursor_);
+    if (!current) for (std::size_t i = 0; i < P().slices.size(); ++i) if (Selected(i)) current = i;
+    if (event.key == Key::Enter || event.key == Key::Space) {
+      if (!current || !P().slices[*current].area) return false;
+      MoveCursor(*current, true);
+      return true;
+    }
+    const bool back = event.key == Key::ArrowLeft || event.key == Key::ArrowUp || event.key == Key::End;
+    if (!back && event.key != Key::Home && event.key != Key::ArrowRight && event.key != Key::ArrowDown) return false;
+    const auto count = static_cast<std::ptrdiff_t>(P().slices.size());
+    if (event.key == Key::Home || event.key == Key::End) current.reset();
+    auto i = current ? static_cast<std::ptrdiff_t>(*current) : back ? count : -1;
+    while ((i += back ? -1 : 1) >= 0 && i < count) {
+      if (P().slices[i].area <= 0) continue;
+      MoveCursor(static_cast<std::size_t>(i), false);
+      return true;
+    }
+    return false;
+  }
+
+  void BuildSemantics(SemanticBuilder& builder) const override {
+    builder.SetOwner(Semantics{.role = SemanticRole::Image, .label = spec_.summary});
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < layout_.slices.size() && count < spec_.config->accessibility.max_data_nodes; ++i) {
+      if (layout_.slices[i].path.IsEmpty()) continue;
+      const auto& slice = P().slices[i];
+      const auto id = StableHash(slice.key) | 1ULL;
+      builder.AddChild(id, Anchor(i), Semantics{.role = SemanticRole::Generic, .label = slice.label,
+          .value = Number(slice.value), .selected = Selected(i)}, enabled_);
+      if (enabled_) {
+        builder.AddAction(id, SemanticActionKind::Activate);
+        builder.AddAction(id, SemanticActionKind::Focus);
+      }
+      ++count;
+    }
+  }
+
+  bool OnSemanticAction(std::uint64_t id, const SemanticAction& action) override {
+    if (!enabled_ || (action.kind != SemanticActionKind::Activate && action.kind != SemanticActionKind::Focus)) return false;
+    for (std::size_t i = 0; i < P().slices.size(); ++i) {
+      if (P().slices[i].area > 0 && id == (StableHash(P().slices[i].key) | 1ULL)) {
+        MoveCursor(i, action.kind == SemanticActionKind::Activate);
+        return true;
+      }
+    }
+    return false;
   }
 
   void PaintBehindContent(const ViewNode&, PaintContext& paint) const override {
@@ -146,24 +264,96 @@ public:
     for (const auto& slice : P().slices) {
       progress.push_back(motions_.at(slice.key).Value());
     }
+    const float scale = reveal_.Value();
+    if (scale <= 0) return;
+    struct Restore {
+      PaintContext& paint;
+      bool active;
+      ~Restore() { if (active) paint.PopTransform(); }
+    };
+    if (scale < 1) paint.PushTransform({scale, 0, 0, scale, layout_.center.x * (1 - scale), layout_.center.y * (1 - scale)});
+    Restore restore{paint, scale < 1};
     PaintPieSurface(paint, P(), layout_, progress, ActiveSlice(), LabelColor());
+    for (std::size_t i = 0; i < layout_.slices.size(); ++i) {
+      if (!Selected(i) && cursor_ != P().slices[i].key && (P().rounded || hovered_ != P().slices[i].key)) continue;
+      const auto& arc = layout_.slices[i];
+      if (arc.path.IsEmpty()) continue;
+      if (P().rounded) {
+        paint.StrokePath(arc.path, P().text_color, {.width = 2.0F, .cap = StrokeCap::Round});
+      } else paint.StrokePath(arc.path, P().text_color, {.width = 2.0F});
+    }
   }
 
 private:
   const PiePresentation& P() const { return *spec_.presentation; }
+
+  bool Selected(std::size_t i) const {
+    const auto& selection = spec_.config->selection;
+    return selection && selection->series_key.empty() && selection->datum_key == P().slices[i].key;
+  }
+
+  std::optional<std::size_t> Find(const std::optional<std::string>& key) const {
+    if (key) for (std::size_t i = 0; i < P().slices.size(); ++i)
+      if (key == P().slices[i].key && P().slices[i].area > 0) return i;
+    return {};
+  }
+
+  ChartDatumInfo Info(std::size_t i) const {
+    const auto& slice = P().slices[i];
+    return {.identity = {"", slice.key}, .datum_index = i, .value = ChartSliceValue{slice.value, slice.share}};
+  }
+
+  Rect Anchor(std::size_t i) const {
+    const auto& arc = layout_.slices[i];
+    const auto pt = Polar(layout_.center, layout_.mid, arc.raw_start + arc.raw_sweep / 2);
+    return Rect{pt.x - 6, pt.y - 6, 12, 12}.Intersection(layout_.bounds);
+  }
+
+  void MoveCursor(std::size_t i, bool activate) {
+    cursor_ = P().slices[i].key;
+    ShowDetails();
+    InvalidatePaint(PaintInvalidation::Both);
+    if (activate) EmitEvent<ChartEvents::SelectionRequested>(Info(i));
+  }
+
+  void Dismiss() {
+    if (popup_) spec_.popup.Dismiss(*popup_);
+    popup_.reset();
+  }
+
+  void ShowDetails() {
+    const auto hit = Find(hovered_ ? hovered_ : cursor_);
+    if (!enabled_ || !spec_.config->tooltip.enabled || !hit || *hit >= layout_.slices.size()) { Dismiss(); return; }
+    const auto& slice = P().slices[*hit];
+    const auto style = spec_.tooltip;
+    const ChartTooltipContext context{Info(*hit), {}, slice.label, Number(slice.value) + " (" + Number(slice.share * 100) + "%)"};
+    ViewFactory factory = [context, style, custom = spec_.config->tooltip.content] {
+      if (custom) return custom(context);
+      return Text(context.position_text + ": " + context.value_text).Style(style.text_style)
+          .With(Padding(style.padding), Background(style.background), CornerRadius(style.corner_radii));
+    };
+    if (popup_ && spec_.popup.UpdateAnchor(*popup_, Anchor(*hit))) spec_.popup.Update(*popup_, factory);
+    else popup_ = spec_.popup.ShowAtAnchor(spec_.target, Anchor(*hit), factory,
+        {.placement = style.placement, .gap = style.gap, .viewport_margin = style.viewport_margin,
+         .dismiss_on_outside_press = false, .dismiss_on_cancel = false, .retain_anchor_focus = true});
+  }
 
   float StrokeWidth(std::size_t i) const {
     return SliceStrokeWidth(layout_.width, motions_.at(P().slices[i].key).Value());
   }
 
   std::optional<std::size_t> Hit(Point point) const {
-    if (!P().rounded || layout_.radius <= 0.0F) return std::nullopt;
+    if (layout_.radius <= 0.0F) return std::nullopt;
     const double distance = std::hypot(point.x - layout_.center.x, point.y - layout_.center.y);
     double angle = std::atan2(point.y - layout_.center.y, point.x - layout_.center.x);
-    if (angle < top_angle) angle += full_circle;
+    if (!layout_.slices.empty()) angle += std::round((layout_.slices.front().raw_start - angle) / full_circle) * full_circle;
     for (std::size_t i = layout_.slices.size(); i-- > 0;) {
       const auto& arc = layout_.slices[i];
       if (arc.path.IsEmpty()) continue;
+      if (!P().rounded) {
+        if (arc.path.Contains(point, PathFillRule::NonZero)) return i;
+        continue;
+      }
       double nearest = std::numeric_limits<double>::infinity();
       // Consider both sides of the seam when a rounded endpoint crosses twelve o'clock.
       for (const double turn : {-full_circle, 0.0, full_circle}) {
@@ -181,6 +371,7 @@ private:
     for (std::size_t i = 0; i < P().slices.size(); ++i) {
       if (P().slices[i].area <= 0.0) continue;
       if (hovered_ == P().slices[i].key) return i;
+      if (!hovered_ && (cursor_ == P().slices[i].key || (!cursor_ && Selected(i)))) return i;
       if (!largest || P().slices[i].share > P().slices[*largest].share) largest = i;
     }
     return largest;
@@ -201,7 +392,7 @@ private:
       found_hover = found_hover || (slice.area > 0.0 && hovered_ == slice.key);
     }
     std::erase_if(motions_, [&](const auto& item) { return !keys.contains(item.first); });
-    if (!P().rounded || !found_hover) hovered_.reset();
+    if (!found_hover) hovered_.reset();
     TargetMotion();
   }
 
@@ -209,6 +400,7 @@ private:
     const auto key = index ? std::optional(P().slices[*index].key) : std::nullopt;
     if (hovered_ == key) return;
     hovered_ = key;
+    pending_ = true;
     TargetMotion();
     InvalidatePaint(PaintInvalidation::Both);
   }
@@ -230,6 +422,16 @@ private:
     }
   }
 
+  /// Transient keys survive snapshot reordering. Popup and motion state belong to the mounted node.
+  std::optional<std::string> cursor_;
+  std::optional<std::string> pressed_;
+  std::optional<std::string> reported_;
+  std::optional<LayerId> popup_;
+  MotionController reveal_{1.0F};
+  Point down_;
+  std::int64_t pointer_id_ = 0;
+  bool enabled_ = true;
+  bool pending_ = false;
   PieSurface spec_;
   PieSurfaceLayout layout_;
   bool dirty_ = true;
@@ -257,6 +459,7 @@ Color ResolvePieSliceColor(const Brush& brush, Color fallback) {
 }
 
 void ValidatePieConfig(const PieChartSpec& config) {
+  Require(std::isfinite(config.start_angle), "Slice start angle must be finite");
   if (config.style.inner_radius) {
     const float r = *config.style.inner_radius;
     Require(std::isfinite(r) && r >= 0.0F && r <= 0.9F,
@@ -308,10 +511,11 @@ std::shared_ptr<const PiePresentation> ResolvePiePresentation(
   Validate(defaults.outline);
   const auto data = cfg.data.Data();
   double maximum = 0.0;
-  for (const auto& datum : data) maximum = std::max(maximum, datum.value);
+  const auto visible = std::count_if(data.begin(), data.end(), [](const auto& item) { return item.visible; });
+  for (const auto& datum : data) if (datum.visible) maximum = std::max(maximum, datum.value);
   double total = 0.0;
   // Scaling before summation keeps finite input near DBL_MAX from overflowing.
-  if (maximum > 0.0) for (const auto& datum : data) total += datum.value / maximum;
+  if (maximum > 0.0) for (const auto& datum : data) if (datum.visible) total += datum.value / maximum;
   out->slices.reserve(data.size());
   for (const auto& datum : data) {
     PieSliceStyle style{.fill = Brush(palette[StableHash(datum.key) % palette.size()]),
@@ -322,14 +526,20 @@ std::shared_ptr<const PiePresentation> ResolvePiePresentation(
       Merge(style, found->second);
     }
     Validate(style.outline);
-    const double share = maximum > 0.0 ? (datum.value / maximum) / total : 0.0;
-    const double area = maximum > 0.0 ? share : 1.0 / static_cast<double>(data.size());
-    out->slices.push_back({datum.key, ChartText(datum.label), datum.value, share, area, std::move(style)});
+    const double share = datum.visible && maximum > 0.0 ? (datum.value / maximum) / total : 0.0;
+    const double area = !datum.visible ? 0.0 : maximum > 0.0 ? share : 1.0 / static_cast<double>(visible);
+    out->slices.push_back({datum.key, ChartText(datum.label), datum.value, share, area, std::move(style), datum.visible});
   }
   return out;
 }
 
-PieSurfaceLayout LayoutPieSurface(const PiePresentation& p, Rect bounds) {
+std::string SliceLegend(const PieSlice& slice, ChartLegendValue value) {
+  if (value == ChartLegendValue::None) return slice.label;
+  if (value == ChartLegendValue::Raw) return slice.label + " " + Number(slice.value);
+  return slice.label + " " + std::to_string(static_cast<int>(std::lround(slice.share * 100.0))) + "%";
+}
+
+PieSurfaceLayout LayoutPieSurface(const PiePresentation& p, Rect bounds, TextMeasurer* measurer) {
   PieSurfaceLayout layout{.bounds = bounds};
   if (bounds.IsEmpty()) return layout;
   layout.center = {bounds.x + bounds.width * 0.5F, bounds.y + bounds.height * 0.5F};
@@ -338,12 +548,15 @@ PieSurfaceLayout LayoutPieSurface(const PiePresentation& p, Rect bounds) {
   for (const auto& slice : p.slices) outline = std::max(outline, slice.style.outline.width);
   const float margin = p.rounded ? std::min(10.0F, extent * 0.125F) + outline : outline * 0.5F;
   layout.radius = std::max(0.0F, extent * 0.5F - margin);
+  const auto& dl = p.config->data_labels;
+  const bool outside = dl.visible && dl.position == ChartLabelPosition::Outside;
+  if (outside) layout.radius = std::min(layout.radius, std::min(bounds.width * 0.31F, bounds.height * 0.38F));
   layout.inner = layout.radius * p.inner_ratio;
   layout.width = layout.radius - layout.inner;
   layout.mid = (layout.radius + layout.inner) * 0.5F;
   layout.slices.resize(p.slices.size());
   const auto positive = std::count_if(p.slices.begin(), p.slices.end(), [](const PieSlice& s) { return s.area > 0.0; });
-  double start = top_angle;
+  double start = std::remainder(p.config->start_angle, 360.0) * full_circle / 360.0;
   for (std::size_t i = 0; layout.radius > 0.0F && i < p.slices.size(); ++i) {
     const double sweep = p.slices[i].area * full_circle;
     if (sweep <= 0.0) continue;
@@ -366,6 +579,36 @@ PieSurfaceLayout LayoutPieSurface(const PiePresentation& p, Rect bounds) {
     }
     start += sweep;
   }
+  if (!dl.visible || layout.radius <= 0) return layout;
+  const float auto_size = std::clamp(layout.width * 0.24F, 7.5F, 12.0F);
+  for (std::size_t i = 0; i < layout.slices.size(); ++i) {
+    const auto& arc = layout.slices[i];
+    if (arc.path.IsEmpty() || (!outside && arc.raw_sweep < 0.30)) continue;
+    const auto& slice = p.slices[i];
+    const auto text = dl.formatter ? dl.formatter(slice.value) : dl.value == ChartLabelValue::Raw ? Number(slice.value) :
+        std::to_string(static_cast<int>(std::lround(slice.share * 100.0))) + "%";
+    if (text.empty()) continue;
+    const auto color = ResolvePieSliceColor(slice.style.fill, p.text_color);
+    const auto style = dl.text.value_or(TextStyle{Font::System(auto_size).WithWeight(FontWeight::SemiBold),
+        outside ? p.text_color : ContrastLabelColor(color, p.text_color)});
+    const auto metrics = MeasureChartTextRun(text, style, p.shaping, measurer);
+    const auto w = std::max(24.0F, metrics.advance + 8), h = std::max(12.0F, metrics.font_metrics.LineHeight() + 2);
+    const auto angle = arc.raw_start + arc.raw_sweep / 2;
+    const auto r = layout.inner ? layout.mid : layout.radius * 0.64F;
+    if (!outside && (layout.width < h || (!arc.whole && 2 * r * std::sin(std::min(arc.raw_sweep, full_circle / 2) / 2) < w - 4)))
+      continue;
+    auto point = arc.whole && !layout.inner && !outside ? layout.center : Polar(layout.center, outside ? layout.radius + 10 : r, angle);
+    if (outside) point.x += std::cos(angle) < 0 ? -w / 2 : w / 2;
+    if (dl.position == ChartLabelPosition::Above) point.y -= h;
+    if (dl.position == ChartLabelPosition::Below) point.y += h;
+    if (w > bounds.width || h > bounds.height) continue;
+    Rect box{std::clamp(point.x - w / 2, bounds.x, bounds.x + (bounds.width - w)),
+             std::clamp(point.y - h / 2, bounds.y, bounds.y + (bounds.height - h)), w, h};
+    if (dl.avoid_overlap && std::any_of(layout.labels.begin(), layout.labels.end(),
+        [&](const auto& label) { return label.bounds.Intersects(box); })) continue;
+    layout.labels.push_back({box, text, style, outside && dl.leader_lines ?
+        std::optional(Polar(layout.center, layout.radius, angle)) : std::nullopt});
+  }
   return layout;
 }
 
@@ -379,7 +622,7 @@ void PaintPieSurface(PaintContext& paint, const PiePresentation& p, const PieSur
   ClipGuard clip(paint, layout.bounds);
   paint.FillPath(Path::RoundedRect(layout.bounds, {}), p.background);
   if (layout.radius > 0.0F) {
-    if (p.slices.empty()) {
+    if (!DefaultActiveSlice(p)) {
       paint.FillPath(SectorPath(layout.center, layout.radius, layout.inner, top_angle, full_circle, true), p.empty_color);
     }
     if (p.rounded) {
@@ -421,68 +664,63 @@ void PaintPieSurface(PaintContext& paint, const PiePresentation& p, const PieSur
             {.shaping = p.shaping, .align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center, .wrap = TextWrap::NoWrap});
       }
     }
-    if (p.config->data_labels.visible && !p.slices.empty()) {
-      const auto& dl = p.config->data_labels;
-      const bool donut = p.inner_ratio > 0.0F;
-      const float radial_room = donut ? layout.width : layout.radius;
-      const float min_room = donut ? 16.0F : 24.0F;
-      if (radial_room >= min_room) {
-        const float label_r = donut ? layout.mid : (layout.radius * 0.64F);
-        const float auto_size = std::clamp(radial_room * 0.24F, 7.5F, 12.0F);
-        for (std::size_t i = 0; i < layout.slices.size(); ++i) {
-          const auto& geom = layout.slices[i];
-          if (geom.path.IsEmpty() || geom.raw_sweep < 0.30) continue;
-          const auto& slice = p.slices[i];
-          const std::string text = dl.formatter
-              ? dl.formatter(slice.value)
-              : (std::to_string(static_cast<int>(std::lround(slice.share * 100.0))) + "%");
-          if (text.empty()) continue;
-          const Color slice_color = ResolvePieSliceColor(slice.style.fill, p.text_color);
-          const TextStyle style = dl.text.value_or(
-              TextStyle{Font::System(auto_size).WithWeight(FontWeight::SemiBold),
-                        ContrastLabelColor(slice_color, p.text_color)});
-          const auto metrics = MeasureChartTextRun(text, style, p.shaping, nullptr);
-          const float arc_chord = geom.whole ? (layout.radius * 1.4F)
-                                             : (2.0F * label_r * static_cast<float>(std::sin(std::min(geom.raw_sweep, std::numbers::pi_v<double>) * 0.5)));
-          if (!geom.whole && arc_chord < metrics.advance + 4.0F) continue;
-          const double mid_angle = geom.raw_start + geom.raw_sweep * 0.5;
-          const Point pt = geom.whole && !donut ? layout.center : Polar(layout.center, label_r, mid_angle);
-          const float w = std::max(metrics.advance + 8.0F, 24.0F);
-          const float h = std::max(metrics.font_metrics.LineHeight() + 2.0F, 12.0F);
-          paint.DrawText({pt.x - w * 0.5F, pt.y - h * 0.5F, w, h}, text, style,
-                         {.shaping = p.shaping, .align = TextAlign::Center,
-                          .vertical_align = TextVerticalAlign::Center, .wrap = TextWrap::NoWrap});
-        }
+    for (const auto& label : layout.labels) {
+      const auto box = label.bounds;
+      if (label.leader) {
+        const bool right = box.x >= layout.center.x;
+        const Point end{right ? box.x : box.x + box.width, box.y + box.height / 2};
+        paint.DrawLine(*label.leader, end, p.text_color, {.width = 1.0F});
       }
+      paint.DrawText(box, label.text, label.style, {.shaping = p.shaping, .align = TextAlign::Center,
+                     .vertical_align = TextVerticalAlign::Center, .wrap = TextWrap::NoWrap});
     }
   }
 }
 
 [[huxerui::composable]] View BuildPieChart(std::shared_ptr<const PieConfig> config) {
   ValidatePieConfig(*config);
+  Require(config->accessibility.max_data_nodes >= 1 && config->accessibility.max_data_nodes <= 512,
+          "Slice accessibility budget must be between 1 and 512");
+  Require(std::isfinite(config->animation.update.duration) && config->animation.update.duration >= 0,
+          "Invalid pie animation duration");
   const auto presentation = UsePiePresentation(config);
   auto summary = UseString(config->accessibility.summary);
   if (summary.empty()) {
     if (presentation->slices.empty()) summary = UseString(::charts::strings::empty);
     for (const auto& slice : presentation->slices) {
+      if (!slice.visible) continue;
       if (!summary.empty()) summary += ", ";
       summary += slice.label + " " + std::to_string(static_cast<int>(std::lround(slice.share * 100.0))) + "%";
     }
   }
+  const auto events = UseEvents();
+  const auto target = UseViewHandle();
   View plot = Canvas([](PaintContext&, Size) {})
-      .With(PieSurface{presentation}, Grow(), Semantics{.role = SemanticRole::Image, .label = summary});
+      .With(PieSurface{presentation, config, UsePopup(), target, UseEnvironment<TooltipStyle>(), summary},
+            target, Grow(), Focusable())
+      .On<ChartEvents::SelectionRequested>([events](const ChartDatumInfo& info) { events.Emit<ChartEvents::SelectionRequested>(info); })
+      .On<ChartEvents::HoverChanged>([events](const std::optional<ChartDatumInfo>& info) { events.Emit<ChartEvents::HoverChanged>(info); });
   View content = plot;
   if (config->legend.visible && !presentation->slices.empty()) {
     Views items;
     for (const auto& slice : presentation->slices) {
-      const int pct = static_cast<int>(std::lround(slice.share * 100.0));
-      items.Add(Row {
+      View item = Row {
         Canvas([fill = slice.style.fill](PaintContext& paint, Size size) {
           paint.DrawRect({1.0F, 1.0F, std::max(0.0F, size.width - 2.0F), std::max(0.0F, size.height - 2.0F)},
                          fill, CornerRadii{2.0F});
         }).With(Frame{.width = 12.0F, .height = 12.0F}),
-        Text(slice.label + " " + std::to_string(pct) + "%").Style(presentation->legend_text),
-      }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center), Padding(2.0F)).Key(slice.key));
+        Text(SliceLegend(slice, config->legend.value)).Style(presentation->legend_text),
+      }.With(Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center), Padding(2.0F), Opacity(slice.visible ? 1.0F : 0.45F));
+      if (config->legend.interactive) {
+        item = std::move(item)
+            .OnClick([events, key = slice.key, visible = slice.visible] {
+              events.Emit<ChartEvents::SliceVisibilityRequested>(ChartSliceVisibilityRequest{key, !visible});
+            })
+            .With(Semantics{.role = SemanticRole::Checkbox, .label = slice.label,
+                .checked = slice.visible ? SemanticCheckedState::Checked : SemanticCheckedState::Unchecked,
+                .descendants = SemanticDescendantPolicy::Exclude});
+      }
+      items.Add(std::move(item).Key(slice.key));
     }
     View legend = Flow {items}.With(Spacing(presentation->legend_spacing));
     switch (config->legend.placement) {

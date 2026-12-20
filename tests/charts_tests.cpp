@@ -102,6 +102,20 @@ void OverlayTests() {
   Reject([&] { Discard(BuildModel(c)); });
 }
 
+void SliceTests() {
+  const PieChartData data({{"a", "A", 4}, {"b", "B", 6}});
+  const auto visible = data.WithSliceVisible("a", false);
+  Check(data.Data()[0].visible && !visible.Data()[0].visible, "Slice visibility is immutable");
+  Reject([&] { Discard(data.WithSliceVisible("c", false)); });
+  PieChartSpec spec{.data = visible, .data_labels = {.visible = true, .position = ChartLabelPosition::Outside,
+                    .value = ChartLabelValue::Raw, .leader_lines = true}, .start_angle = 0};
+  const auto p = ResolvePiePresentation(std::make_shared<const PieChartSpec>(spec), {}, {}, {});
+  const auto layout = LayoutPieSurface(*p, {0, 0, 320, 200});
+  Check(layout.slices[0].path.IsEmpty() && layout.slices[1].whole && p->slices[1].share == 1, "Hidden slice weight");
+  Check(layout.labels.size() == 1 && layout.labels[0].leader && layout.labels[0].text == "6", "Outside raw label");
+  Check(SliceLegend(p->slices[1], ChartLegendValue::None) == "B", "Legend name alone");
+}
+
 void DataTests() {
   Reject([] { XYChartData({XYSeries("s", "S", {{"a", 1, 2}, {"b", 1, 3}})}); });
   Reject([] { XYChartData({XYSeries("s", "S", {{"a", 0, 2}, {"a", 1, 3}})}); });
@@ -1837,6 +1851,7 @@ int main() {
     ScaleTests();
     ComboTests();
     OverlayTests();
+    SliceTests();
     DataTests();
     GeometryTests();
     ProjectionTests();

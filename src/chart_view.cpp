@@ -166,18 +166,10 @@ enum class Highlight { Hover, Selection, Cursor };
 std::string FormatDataLabel(const Config& c, const Mark& mark) {
   const auto info = DatumInfo(*c.data, mark);
   const auto& options = *c.data_labels;
-  if (options.formatter) {
-    const double raw = std::visit([](const auto& value) -> double {
-      if constexpr (requires { value.value; }) return value.value;
-      else return value.y;
-    }, info.value);
-    return options.formatter(raw);
-  }
-  if (info.normalized_value) return Number(*info.normalized_value * 100.0) + "%";
-  const double raw = std::visit([](const auto& value) -> double {
-    if constexpr (requires { value.value; }) return value.value;
-    else return value.y;
-  }, info.value);
+  const auto raw = *c.data->entries[mark.series].index->samples[mark.sample].y;
+  if (options.formatter) return options.formatter(raw);
+  if (info.normalized_value && options.value != ChartLabelValue::Raw)
+    return Number(*info.normalized_value * 100.0) + "%";
   return Format(ValueAxis(c, mark.series), raw);
 }
 
@@ -263,7 +255,8 @@ void PaintCartesianDataLabels(PaintContext& paint, const Presentation& p, const 
     Rect box{};
     TextAlign align = TextAlign::Center;
     if (mark.kind == Kind::Bar) {
-      if (stacked_bar && !mark.exposed) {
+      if ((stacked_bar && !mark.exposed && c.data_labels->position == ChartLabelPosition::Auto) ||
+          c.data_labels->position == ChartLabelPosition::Center || c.data_labels->position == ChartLabelPosition::Inside) {
         if (mark.bounds.width < w + 2.0F || mark.bounds.height < h + 2.0F) continue;
         box = {mark.bounds.x + (mark.bounds.width - w) * 0.5F,
                mark.bounds.y + (mark.bounds.height - h) * 0.5F, w, h};
@@ -292,6 +285,13 @@ void PaintCartesianDataLabels(PaintContext& paint, const Presentation& p, const 
       if (y < bounds.y) y = bottom_edge + 3.0F;
       box = {mark.point.x - w * 0.5F, y, w, h};
     }
+    const auto position = c.data_labels->position;
+    if (position == ChartLabelPosition::Above || position == ChartLabelPosition::Below) {
+      box = {mark.bounds.x + (mark.bounds.width - w) / 2,
+             position == ChartLabelPosition::Above ? mark.bounds.y - h - 3 : mark.bounds.y + mark.bounds.height + 3, w, h};
+    } else if (mark.kind != Kind::Bar && (position == ChartLabelPosition::Center || position == ChartLabelPosition::Inside)) {
+      box = {mark.point.x - w / 2, mark.point.y - h / 2, w, h};
+    }
     if (box.width <= bounds.width) {
       box.x = std::clamp(box.x, bounds.x, bounds.x + bounds.width - box.width);
     }
@@ -300,7 +300,7 @@ void PaintCartesianDataLabels(PaintContext& paint, const Presentation& p, const 
       continue;
     }
     const Rect padded{box.x - 1.5F, box.y - 1.0F, box.width + 3.0F, box.height + 2.0F};
-    if (std::any_of(placed.begin(), placed.end(), [&](const Rect& other) { return other.Intersects(padded); })) {
+    if (c.data_labels->avoid_overlap && std::any_of(placed.begin(), placed.end(), [&](const Rect& other) { return other.Intersects(padded); })) {
       continue;
     }
     placed.push_back(padded);
@@ -801,7 +801,7 @@ private:
             C().data->entries[info.series_index].index->by_key.at(info.identity.datum_key)];
         context.position_text = P().categories[static_cast<std::size_t>(sample.x)];
         context.value_text = Format(ValueAxis(C(), info.series_index), value.value);
-      } else {
+      } else if constexpr (requires { value.x; }) {
         context.position_text = Format(C().x, value.x);
         context.value_text = Format(ValueAxis(C(), info.series_index), value.y);
         if constexpr (requires { value.magnitude; }) if (value.magnitude) context.value_text += " · " + Number(*value.magnitude);

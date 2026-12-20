@@ -331,6 +331,8 @@ struct PieDatum {
   StringVariant label;
   /// Finite, nonnegative value that determines this datum's share of the pie.
   double value = 0.0;
+  /// Hidden entries remain in the legend and do not contribute to the total.
+  bool visible = true;
   bool operator==(const PieDatum&) const = default;
 };
 
@@ -349,6 +351,10 @@ public:
   /// Borrows data in the declared slice order.
   /// @return An immutable span valid while this snapshot's shared storage remains alive.
   std::span<const PieDatum> Data() const noexcept;
+
+  /// Returns a new visibility snapshot for an existing slice key.
+  /// @throws std::invalid_argument if the supplied key is unknown.
+  PieChartData WithSliceVisible(std::string_view key, bool visible) const;
 
   bool operator==(const PieChartData&) const = default;
 private:
@@ -715,9 +721,19 @@ struct ChartScatterValue {
   std::optional<double> magnitude;
   bool operator==(const ChartScatterValue&) const = default;
 };
+/// Original sector value with its share of the visible total.
+struct ChartSliceValue {
+  /// Raw nonnegative input.
+  double value = 0.0;
+  /// Fraction in [0, 1], zero for all-zero data.
+  double share = 0.0;
+
+  bool operator==(const ChartSliceValue&) const = default;
+};
+
 /// Discriminated original value payload shared by selection, hover, tooltips and accessibility.
 /// Its alternative follows the source snapshot type, not the chart component displaying that snapshot.
-using ChartDatumValue = std::variant<ChartXYValue, ChartCategoryValue, ChartScatterValue>;
+using ChartDatumValue = std::variant<ChartXYValue, ChartCategoryValue, ChartScatterValue, ChartSliceValue>;
 
 /// Owns the stable identity and original data of one currently actionable chart datum.
 ///
@@ -745,6 +761,16 @@ struct ChartSeriesVisibilityRequest {
   bool visible = true;
   bool operator==(const ChartSeriesVisibilityRequest&) const = default;
 };
+/// Proposed visibility for a pie or polar sector.
+struct ChartSliceVisibilityRequest {
+  /// Stable slice key.
+  std::string slice_key;
+  /// Desired visibility after activation.
+  bool visible = true;
+
+  bool operator==(const ChartSliceVisibilityRequest&) const = default;
+};
+
 /// Contains typed event keys registered through the chart's inherited View::On() API.
 ///
 /// Events target the owning chart's current handler and do not bubble between chart instances.
@@ -763,6 +789,10 @@ struct ChartSeriesVisibilityRequest {
 ///     });
 /// @endcode
 struct ChartEvents {
+  /// Requests a new snapshot through PieChartData::WithSliceVisible().
+  struct SliceVisibilityRequested : Event<void(const ChartSliceVisibilityRequest&)> {};
+
+
   /// Requests selection after a successful primary activation, Enter/Space or semantic activation.
   /// The callback receives const ChartDatumInfo& and returns void; application State remains authoritative.
   /// Blank clicks and canceled/secondary/chorded pointer sequences do not emit a selection request.
@@ -777,6 +807,18 @@ struct ChartEvents {
   struct SeriesVisibilityRequested : Event<void(const ChartSeriesVisibilityRequest&)> {};
 };
 
+/// Optional number alongside a slice legend entry.
+enum class ChartLegendValue {
+  /// Preserve the chart's default (percentage for pies, names for series).
+  Auto,
+  /// Show names alone.
+  None,
+  /// Append the original value.
+  Raw,
+  /// Append the share of visible slices.
+  Percentage
+};
+
 /// Configures whether the series legend is shown, where it is placed and whether entries are actionable.
 struct ChartLegendOptions {
   /// Whether to include the legend in layout; defaults to true, including for a single series.
@@ -786,6 +828,8 @@ struct ChartLegendOptions {
   bool interactive = true;
   /// Position outside the plotting surface; defaults to Bottom.
   ChartLegendPlacement placement = ChartLegendPlacement::Bottom;
+  /// Value presentation for entries representing individual data.
+  ChartLegendValue value = ChartLegendValue::Auto;
   bool operator==(const ChartLegendOptions&) const = default;
 };
 /// Owns the datum and resolved display strings passed to a custom tooltip content factory.
@@ -848,6 +892,32 @@ struct ChartAccessibilityOptions {
   bool operator==(const ChartAccessibilityOptions&) const = default;
 };
 
+/// Placement relative to a data mark or sector.
+enum class ChartLabelPosition {
+  /// Choose a position appropriate for the mark.
+  Auto,
+  /// Center the text on the mark.
+  Center,
+  /// Place the label inside a bar or sector.
+  Inside,
+  /// Place the label beyond the end or outer radius.
+  Outside,
+  /// Place the label above the mark.
+  Above,
+  /// Place the label below the mark.
+  Below
+};
+
+/// Source of the default label text. A custom formatter always receives the original value.
+enum class ChartLabelValue {
+  /// Use percentages for pies and percentage stacks, original values elsewhere.
+  Auto,
+  /// Display the original number.
+  Raw,
+  /// Use a share where defined, otherwise retain the original number.
+  Percentage
+};
+
 /// Controls value labels on Cartesian marks and pie slices. Both Views and ChartPainter use these options.
 struct ChartDataLabelOptions {
   /// Enables labels where the available space permits. Hidden by default.
@@ -859,6 +929,14 @@ struct ChartDataLabelOptions {
   /// Overrides the entire label style. By default Cartesian labels inherit the axis text style,
   /// and pie labels use a size and contrast color derived from the slice.
   std::optional<TextStyle> text;
+  /// Preferred mark-relative placement.
+  ChartLabelPosition position = ChartLabelPosition::Auto;
+  /// Text source when formatter is empty.
+  ChartLabelValue value = ChartLabelValue::Auto;
+  /// Suppress labels that collide with an earlier label.
+  bool avoid_overlap = true;
+  /// Connect outside sector labels to their source.
+  bool leader_lines = false;
 };
 
 /// A least-squares line fitted to all nonmissing original values of one visible series.
@@ -1138,6 +1216,8 @@ struct PieChartSpec {
   ChartLegendOptions legend{.visible = false, .interactive = false, .placement = ChartLegendPlacement::End};
   /// Optional labels inside slices with enough room. The default format shows rounded percentages.
   ChartDataLabelOptions data_labels;
+  /// Initial angle measured clockwise from the positive x direction, in degrees.
+  float start_angle = -90.0F;
 };
 
 /// Supplies the drawing environment for one ChartPainter::Paint() call.
@@ -1527,9 +1607,8 @@ public:
 ///
 /// Slice colors use the chart palette selected by stable datum key. SliceStyle() overrides the paint for
 /// individual keys. DataLabels() enables value or percentage labels inside slices with enough room.
-/// Set the component's height with Frame, including space for an optional title. Ordinary pies and donuts are
-/// static images; rounded donuts additionally provide pointer hover feedback. Enable Legend() for a built-in
-/// informational legend or place a custom legend alongside the chart.
+/// Set the component's height with Frame, including space for an optional title. A slice is identified by
+/// its datum key with an empty series key. Rounded donuts additionally animate the active slice.
 /// @code
 /// PieChartData data({{"upload", "Upload", 72.0}, {"download", "Download", 28.0}});
 /// return PieChart(data)
@@ -1562,6 +1641,18 @@ public:
   /// @return The updated pie-chart declaration.
   PieChart Accessibility(ChartAccessibilityOptions value) &&;
 
+  /// Controls the active slice with an empty series key and the stable datum key.
+  PieChart Selection(std::optional<ChartDatumIdentity> value) &&;
+
+  /// Enables anchored details on hover or keyboard focus. Disabled by default on pies.
+  PieChart Tooltip(ChartTooltipOptions value) &&;
+
+  /// Configures data update transitions independently of rounded hover feedback.
+  PieChart Animation(ChartAnimationOptions value) &&;
+
+  /// Rotates the first slice clockwise from the positive x direction in degrees.
+  PieChart StartAngle(float degrees) &&;
+
   /// Overrides slice fill and outline for every datum in the chart.
   /// @param value Override fields layered over ChartTheme::pie and the resolved palette; unset fields inherit.
   /// @return The updated pie-chart declaration. Keyed SliceStyle() overrides still take precedence.
@@ -1575,9 +1666,9 @@ public:
   /// @throws std::invalid_argument during composition if key is unknown, geometry fields are set, or a style is invalid.
   PieChart SliceStyle(std::string key, PieChartStyle value) &&;
 
-  /// Configures an optional informational slice legend alongside the pie.
+  /// Configures an optional slice legend alongside the pie.
   /// Defaults to hidden (visible = false) so callers can continue placing custom legends as ordinary Views.
-  /// @param value Visibility and placement options; PieChart legends are informational.
+  /// @param value Visibility, placement and controlled slice interaction options.
   /// @return The updated pie-chart declaration.
   PieChart Legend(ChartLegendOptions value) &&;
 

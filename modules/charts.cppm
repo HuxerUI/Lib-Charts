@@ -41,9 +41,12 @@ export namespace huxerui {
     using huxerui::ChartEvents;
     using huxerui::ChartInteractionStyle;
     using huxerui::ChartInterpolation;
+    using huxerui::ChartLabelPosition;
+    using huxerui::ChartLabelValue;
     using huxerui::ChartLegendOptions;
     using huxerui::ChartLegendPlacement;
     using huxerui::ChartLegendStyle;
+    using huxerui::ChartLegendValue;
     using huxerui::ChartMarkerShape;
     using huxerui::ChartMarkerStyle;
     using huxerui::ChartMovingAverage;
@@ -58,6 +61,8 @@ export namespace huxerui {
     using huxerui::ChartSampling;
     using huxerui::ChartScatterValue;
     using huxerui::ChartSeriesVisibilityRequest;
+    using huxerui::ChartSliceValue;
+    using huxerui::ChartSliceVisibilityRequest;
     using huxerui::ChartStyle;
     using huxerui::ChartTheme;
     using huxerui::ChartTick;

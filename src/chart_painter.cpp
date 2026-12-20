@@ -313,11 +313,10 @@ void ChartPainter::Paint(PaintContext& paint, Rect bounds, const ChartPaintOptio
       std::vector<StaticLegendItem> items;
       items.reserve(presentation->slices.size());
       for (const auto& slice : presentation->slices) {
-        const int pct = static_cast<int>(std::lround(slice.share * 100.0));
         items.push_back({
-            .label = slice.label + " " + std::to_string(pct) + "%",
+            .label = SliceLegend(slice, impl_->pie->legend.value),
             .swatch_size = {10.0F, 10.0F},
-            .opacity = 1.0F,
+            .opacity = slice.visible ? 1.0F : 0.45F,
             .draw_swatch = [fill = slice.style.fill](PaintContext& p, Size sz) {
               p.DrawRect({0.0F, 0.0F, sz.width, sz.height}, fill, CornerRadii{2.0F});
             },
@@ -328,7 +327,7 @@ void ChartPainter::Paint(PaintContext& paint, Rect bounds, const ChartPaintOptio
                         presentation->shaping, options.text_measurer);
     }
     if (!content.IsEmpty()) {
-      const auto layout = LayoutPieSurface(*presentation, content);
+      const auto layout = LayoutPieSurface(*presentation, content, options.text_measurer);
       PaintPieSurface(paint, *presentation, layout);
     }
   }

@@ -176,6 +176,15 @@ PieChartData::PieChartData(std::vector<PieDatum> data) {
 
 std::span<const PieDatum> PieChartData::Data() const noexcept { return *data_; }
 
+PieChartData PieChartData::WithSliceVisible(std::string_view key, bool visible) const {
+  const auto it = std::find_if(data_->begin(), data_->end(), [&](const auto& item) { return item.key == key; });
+  charts_detail::Require(it != data_->end(), "Unknown slice key");
+  if (it->visible == visible) return *this;
+  auto data = *data_;
+  data[static_cast<std::size_t>(it - data_->begin())].visible = visible;
+  return PieChartData(std::move(data));
+}
+
 ChartAxis ChartAxis::Linear() { return {}; }
 
 ChartAxis ChartAxis::Category() { ChartAxis axis; axis.category_ = true; return axis; }

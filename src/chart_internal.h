@@ -85,6 +85,12 @@ struct Access {
 
 /// Adds View semantics to the static pie specification.
 struct PieConfig : PieChartSpec {
+  /// Controlled sector selection, scoped to this View.
+  std::optional<ChartDatumIdentity> selection;
+  /// Popup contents and activation policy.
+  ChartTooltipOptions tooltip{.enabled = false};
+  /// Animation applied to updated sector data.
+  ChartAnimationOptions animation;
   /// Provides a summary for the single image exposed to assistive technology.
   ChartAccessibilityOptions accessibility;
 };
@@ -366,6 +372,8 @@ struct PieSlice {
   double area = 0.0;
   /// Resolved paint for the slice and its swatch.
   PieSliceStyle style;
+  /// Legend-only slices have no hit region.
+  bool visible = true;
 };
 
 /// Pie chart colors, text and geometry options resolved for the current theme.
@@ -416,6 +424,19 @@ struct PieSliceGeometry {
   bool whole = false;
 };
 
+/// Measured label and optional sector leader, retained without borrowing a font backend.
+struct SliceLabel {
+  /// Local text bounds.
+  Rect bounds;
+  /// Resolved content and appearance.
+  std::string text;
+  TextStyle style;
+  /// Source point of the outside leader.
+  std::optional<Point> leader;
+};
+
+std::string SliceLegend(const PieSlice& slice, ChartLegendValue value);
+
 /// Pie dimensions and paths in the local coordinate space of the plot.
 struct PieSurfaceLayout {
   /// Surface clip rectangle after title and legend placement.
@@ -432,6 +453,8 @@ struct PieSurfaceLayout {
   float width = 0.0F;
   /// Paths in presentation order so datum indices remain stable.
   std::vector<PieSliceGeometry> slices;
+  /// Labels placed during layout with the caller's text metrics.
+  std::vector<SliceLabel> labels;
 };
 
 /// The SDK permits literal StringVariant reads outside composition. Select the const overload
@@ -515,7 +538,7 @@ std::shared_ptr<const PiePresentation> ResolvePiePresentation(
     std::shared_ptr<const PieChartSpec> config, const ThemeSpec& theme, const ChartTheme& charts,
     const TextShapingOptions& shaping);
 
-PieSurfaceLayout LayoutPieSurface(const PiePresentation& presentation, Rect bounds);
+PieSurfaceLayout LayoutPieSurface(const PiePresentation& presentation, Rect bounds, TextMeasurer* measurer = nullptr);
 
 void PaintPieSurface(
     PaintContext& paint, const PiePresentation& presentation, const PieSurfaceLayout& layout,
