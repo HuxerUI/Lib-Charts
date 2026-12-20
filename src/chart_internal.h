@@ -459,14 +459,20 @@ struct PieSlice {
   PieSliceStyle style;
   /// Legend-only slices have no hit region.
   bool visible = true;
+  /// Fraction of the plot radius after clipping and applying the polar scale.
+  float radius_fraction = 1.0F;
+
+  bool HasSector() const { return area > 0.0 && radius_fraction > 0.0F; }
 };
 
 /// Pie chart colors, text and geometry options resolved for the current theme.
 struct PiePresentation {
-  /// Radial scale and tick labels for equal-angle sectors.
-  ChartNumericDomain radius_domain;
+  /// Polar ticks with their normalized radii in position.
   std::vector<TickLayout> radial_ticks;
+  /// Resolved color of concentric grid rings.
   Color grid_color;
+  /// Font and color of radial tick labels.
+  TextStyle radial_text;
 
   /// Source specification retained for legend and data label options.
   std::shared_ptr<const SectorSpec> config;

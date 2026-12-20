@@ -133,6 +133,14 @@ void PolarTests() {
   const auto r = layout(PolarAreaScale::Radius);
   Check(a.slices[0].raw_sweep == a.slices[1].raw_sweep, "Polar angles stay equal");
   Check(a.slices[0].radius == a.radius / 2 && r.slices[0].radius == r.radius / 4, "Polar radius mappings");
+  spec.radius_axis = ChartAxis::Linear().Ticks({{1}, {4}, {8}});
+  const auto ticks = layout(PolarAreaScale::Area);
+  Check(ticks.labels.size() == 2 && ticks.labels[0].bounds.y == ticks.center.y - ticks.slices[0].radius,
+        "Polar ticks use the same area mapping as sectors and filter out-of-range values");
+  spec.radius_axis = ChartAxis::Linear().Domain({1, 4}).Reversed().Ticks({{1}, {4}});
+  const auto reversed = ResolvePiePresentation(std::make_shared<const SectorSpec>(MakePolarSpec(spec)), {}, {}, {});
+  Check(reversed->slices[0].HasSector() && !reversed->slices[1].HasSector() &&
+        reversed->radial_ticks[0].position == 1, "Zero-radius sectors reserve an angle without accepting input");
   spec.radius_axis = ChartAxis::Category();
   Reject([&] { Discard(ChartPainter(spec)); });
 }

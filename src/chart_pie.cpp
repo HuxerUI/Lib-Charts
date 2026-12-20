@@ -77,10 +77,19 @@ Color ContrastLabelColor(Color background, Color dark_fallback) {
   return luminance < 0.58F ? Color::White() : dark_fallback;
 }
 
+float RadiusFraction(const SectorSpec& config, double value, ChartNumericDomain domain) {
+  const auto f = std::clamp(AxisFraction(*config.radius_axis, value, domain), 0.0, 1.0);
+  return static_cast<float>(config.scale == PolarAreaScale::Area ? std::sqrt(f) : f);
+}
+
+double StartAngle(const SectorSpec& config) {
+  return std::remainder(config.start_angle, 360.0) * full_circle / 360.0;
+}
+
 std::optional<std::size_t> DefaultActiveSlice(const PiePresentation& p) {
   std::optional<std::size_t> largest;
   for (std::size_t i = 0; i < p.slices.size(); ++i) {
-    if (p.slices[i].area <= 0.0) continue;
+    if (!p.slices[i].HasSector()) continue;
     if (!largest || p.slices[i].share > p.slices[*largest].share) largest = i;
   }
   return largest;
@@ -213,7 +222,7 @@ public:
     auto current = Find(cursor_);
     if (!current) for (std::size_t i = 0; i < P().slices.size(); ++i) if (Selected(i)) current = i;
     if (event.key == Key::Enter || event.key == Key::Space) {
-      if (!current || !P().slices[*current].area) return false;
+      if (!current || !P().slices[*current].HasSector()) return false;
       MoveCursor(*current, true);
       return true;
     }
@@ -223,7 +232,7 @@ public:
     if (event.key == Key::Home || event.key == Key::End) current.reset();
     auto i = current ? static_cast<std::ptrdiff_t>(*current) : back ? count : -1;
     while ((i += back ? -1 : 1) >= 0 && i < count) {
-      if (P().slices[i].area <= 0) continue;
+      if (!P().slices[i].HasSector()) continue;
       MoveCursor(static_cast<std::size_t>(i), false);
       return true;
     }
@@ -250,7 +259,7 @@ public:
   bool OnSemanticAction(std::uint64_t id, const SemanticAction& action) override {
     if (!enabled_ || (action.kind != SemanticActionKind::Activate && action.kind != SemanticActionKind::Focus)) return false;
     for (std::size_t i = 0; i < P().slices.size(); ++i) {
-      if (P().slices[i].area > 0 && id == (StableHash(P().slices[i].key) | 1ULL)) {
+      if (P().slices[i].HasSector() && id == (StableHash(P().slices[i].key) | 1ULL)) {
         MoveCursor(i, action.kind == SemanticActionKind::Activate);
         return true;
       }
@@ -294,7 +303,7 @@ private:
 
   std::optional<std::size_t> Find(const std::optional<std::string>& key) const {
     if (key) for (std::size_t i = 0; i < P().slices.size(); ++i)
-      if (key == P().slices[i].key && P().slices[i].area > 0) return i;
+      if (key == P().slices[i].key && P().slices[i].HasSector()) return i;
     return {};
   }
 
@@ -346,7 +355,7 @@ private:
     if (layout_.radius <= 0.0F) return std::nullopt;
     const double distance = std::hypot(point.x - layout_.center.x, point.y - layout_.center.y);
     double angle = std::atan2(point.y - layout_.center.y, point.x - layout_.center.x);
-    if (!layout_.slices.empty()) angle += std::round((layout_.slices.front().raw_start - angle) / full_circle) * full_circle;
+    angle += std::round((StartAngle(*P().config) - angle) / full_circle) * full_circle;
     for (std::size_t i = layout_.slices.size(); i-- > 0;) {
       const auto& arc = layout_.slices[i];
       if (arc.path.IsEmpty()) continue;
@@ -369,7 +378,7 @@ private:
   std::optional<std::size_t> ActiveSlice() const {
     std::optional<std::size_t> largest;
     for (std::size_t i = 0; i < P().slices.size(); ++i) {
-      if (P().slices[i].area <= 0.0) continue;
+      if (!P().slices[i].HasSector()) continue;
       if (hovered_ == P().slices[i].key) return i;
       if (!hovered_ && (cursor_ == P().slices[i].key || (!cursor_ && Selected(i)))) return i;
       if (!largest || P().slices[i].share > P().slices[*largest].share) largest = i;
@@ -389,7 +398,7 @@ private:
     for (const auto& slice : P().slices) {
       keys.insert(slice.key);
       motions_.try_emplace(slice.key, 0.0F);
-      found_hover = found_hover || (slice.area > 0.0 && hovered_ == slice.key);
+      found_hover = found_hover || (slice.HasSector() && hovered_ == slice.key);
     }
     std::erase_if(motions_, [&](const auto& item) { return !keys.contains(item.first); });
     if (!found_hover) hovered_.reset();
@@ -526,18 +535,24 @@ std::shared_ptr<const PiePresentation> ResolvePiePresentation(
   double total = 0.0;
   // Scaling before summation keeps finite input near DBL_MAX from overflowing.
   if (maximum > 0.0) for (const auto& datum : data) if (datum.visible) total += datum.value / maximum;
+  ChartNumericDomain radius_domain;
   if (cfg.radius_axis) {
     const auto& axis = *cfg.radius_axis;
     out->grid_color = cfg.appearance.axis.grid.value_or(charts.common.axis.grid.value_or(theme.colors.outline));
-    out->radius_domain = ScaleDomain(axis, 0.0, maximum > 0 ? maximum : 1.0);
+    out->radial_text = cfg.appearance.axis.text.value_or(charts.common.axis.text.value_or(
+        TextStyle{Font::System(theme.typography.body_small), theme.colors.on_surface_variant}));
+    radius_domain = ScaleDomain(axis, 0.0, maximum > 0 ? maximum : 1.0);
     if (Access::Visible(axis)) {
       if (Access::Ticks(axis).empty()) {
-        for (double value : ScaleTicks(axis, out->radius_domain, Access::Count(axis)))
+        for (double value : ScaleTicks(axis, radius_domain, Access::Count(axis)))
           out->radial_ticks.push_back({value, Format(axis, value)});
       } else {
-        for (const auto& tick : Access::Ticks(axis))
+        for (const auto& tick : Access::Ticks(axis)) {
+          if (tick.value < radius_domain.min || tick.value > radius_domain.max) continue;
           out->radial_ticks.push_back({tick.value, tick.label ? ChartText(*tick.label) : Format(axis, tick.value)});
+        }
       }
+      for (auto& tick : out->radial_ticks) tick.position = RadiusFraction(cfg, tick.value, radius_domain);
     }
   }
   out->slices.reserve(data.size());
@@ -552,7 +567,8 @@ std::shared_ptr<const PiePresentation> ResolvePiePresentation(
     Validate(style.outline);
     const double share = datum.visible && maximum > 0.0 ? (datum.value / maximum) / total : 0.0;
     const double area = !datum.visible ? 0.0 : !cfg.radius_axis && maximum > 0.0 ? share : 1.0 / static_cast<double>(visible);
-    out->slices.push_back({datum.key, ChartText(datum.label), datum.value, share, area, std::move(style), datum.visible});
+    const auto radius = cfg.radius_axis ? RadiusFraction(cfg, datum.value, radius_domain) : 1.0F;
+    out->slices.push_back({datum.key, ChartText(datum.label), datum.value, share, area, std::move(style), datum.visible, radius});
   }
   return out;
 }
@@ -580,17 +596,13 @@ PieSurfaceLayout LayoutPieSurface(const PiePresentation& p, Rect bounds, TextMea
   layout.mid = (layout.radius + layout.inner) * 0.5F;
   layout.slices.resize(p.slices.size());
   const auto positive = std::count_if(p.slices.begin(), p.slices.end(), [](const PieSlice& s) { return s.area > 0.0; });
-  double start = std::remainder(p.config->start_angle, 360.0) * full_circle / 360.0;
+  double start = StartAngle(*p.config);
   for (std::size_t i = 0; layout.radius > 0.0F && i < p.slices.size(); ++i) {
     const double sweep = p.slices[i].area * full_circle;
     if (sweep <= 0.0) continue;
     auto& arc = layout.slices[i];
-    arc.radius = layout.radius;
-    if (p.config->radius_axis) {
-      double f = std::clamp(AxisFraction(*p.config->radius_axis, p.slices[i].value, p.radius_domain), 0.0, 1.0);
-      arc.radius *= static_cast<float>(p.config->scale == PolarAreaScale::Area ? std::sqrt(f) : f);
-      if (arc.radius <= 0) { start += sweep; continue; }
-    }
+    arc.radius = layout.radius * p.slices[i].radius_fraction;
+    if (arc.radius <= 0) { start += sweep; continue; }
     arc.whole = positive == 1;
     arc.raw_start = start;
     arc.raw_sweep = sweep;
@@ -609,7 +621,19 @@ PieSurfaceLayout LayoutPieSurface(const PiePresentation& p, Rect bounds, TextMea
     }
     start += sweep;
   }
-  if (!dl.visible || layout.radius <= 0) return layout;
+  if (layout.radius <= 0) return layout;
+  if (p.config->radius_axis && Access::Labels(*p.config->radius_axis)) {
+    for (const auto& tick : p.radial_ticks) {
+      if (tick.position <= 0 || tick.text.empty()) continue;
+      const auto metrics = MeasureChartTextRun(tick.text, p.radial_text, p.shaping, measurer);
+      const Rect box{layout.center.x + 2, layout.center.y - layout.radius * tick.position,
+                     metrics.advance + 4, metrics.font_metrics.LineHeight() + 1};
+      if (box.x + box.width > bounds.x + bounds.width || box.y + box.height > layout.center.y) continue;
+      if (!layout.labels.empty() && layout.labels.back().bounds.Intersects(box)) continue;
+      layout.labels.push_back({box, tick.text, p.radial_text, std::nullopt});
+    }
+  }
+  if (!dl.visible) return layout;
   const float auto_size = std::clamp(layout.width * 0.24F, 7.5F, 12.0F);
   for (std::size_t i = 0; i < layout.slices.size(); ++i) {
     const auto& arc = layout.slices[i];
@@ -655,16 +679,15 @@ void PaintPieSurface(PaintContext& paint, const PiePresentation& p, const PieSur
     if (p.config->radius_axis) {
       const auto& axis = *p.config->radius_axis;
       for (const auto& tick : p.radial_ticks) {
-        const auto fraction = AxisFraction(axis, tick.value, p.radius_domain);
-        if (fraction <= 0 || fraction > 1) continue;
-        const auto r = layout.radius * static_cast<float>(fraction);
+        if (tick.position <= 0) continue;
+        const auto r = layout.radius * tick.position;
         if (Access::Grid(axis)) {
           const auto ring = SectorPath(layout.center, r, 0, 0, full_circle, true);
           paint.StrokePath(ring, p.grid_color, {.width = 1.0F});
         }
       }
     }
-    if (!DefaultActiveSlice(p)) {
+    if (!p.config->radius_axis && !DefaultActiveSlice(p)) {
       paint.FillPath(SectorPath(layout.center, layout.radius, layout.inner, top_angle, full_circle, true), p.empty_color);
     }
     if (p.rounded) {
@@ -706,14 +729,6 @@ void PaintPieSurface(PaintContext& paint, const PiePresentation& p, const PieSur
             {.shaping = p.shaping, .align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center, .wrap = TextWrap::NoWrap});
       }
     }
-    if (p.config->radius_axis && Access::Labels(*p.config->radius_axis)) {
-      for (const auto& tick : p.radial_ticks) {
-        const auto f = AxisFraction(*p.config->radius_axis, tick.value, p.radius_domain);
-        if (f <= 0 || f > 1) continue;
-        paint.DrawText({layout.center.x, layout.center.y - layout.radius * static_cast<float>(f), layout.radius, 18},
-                       tick.text, p.legend_text, {.shaping = p.shaping, .wrap = TextWrap::NoWrap});
-      }
-    }
     for (const auto& label : layout.labels) {
       const auto box = label.bounds;
       if (label.leader) {
@@ -736,12 +751,12 @@ void PaintPieSurface(PaintContext& paint, const PiePresentation& p, const PieSur
   const auto presentation = UsePiePresentation(config);
   auto summary = UseString(config->accessibility.summary);
   if (summary.empty()) {
-    if (presentation->slices.empty()) summary = UseString(::charts::strings::empty);
     for (const auto& slice : presentation->slices) {
       if (!slice.visible) continue;
       if (!summary.empty()) summary += ", ";
-      summary += slice.label + " " + std::to_string(static_cast<int>(std::lround(slice.share * 100.0))) + "%";
+      summary += SliceLegend(slice, config->radius_axis ? ChartLegendValue::Raw : ChartLegendValue::Percentage);
     }
+    if (summary.empty()) summary = UseString(::charts::strings::empty);
   }
   const auto events = UseEvents();
   const auto target = UseViewHandle();
