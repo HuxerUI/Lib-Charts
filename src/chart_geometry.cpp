@@ -416,6 +416,7 @@ ChartNumericDomain AutoDomain(double min, double max, bool zero) {
 
 void ValidateConfig(const Config& c) {
   Require(Access::Category(c.x) == (c.data->kind == DataKind::Category), "Chart horizontal/category axis has the wrong scale");
+  Require(!c.secondary || !Access::Category(*c.secondary), "A secondary axis requires a numeric scale");
   Require(Access::Category(c.y) == c.heatmap.has_value(), "Incompatible chart value axis");
   if (c.heatmap) {
     if (c.color_scale.domain) ValidateDomain(*c.color_scale.domain);
@@ -449,14 +450,15 @@ void ValidateConfig(const Config& c) {
 
 // Only data-space changes invalidate domains and stacks. Sampling, orientation and styling belong to later stages.
 bool SameModel(const Config& a, const Config& b) {
-  return a.data == b.data && a.histogram == b.histogram && a.radar == b.radar && a.overlays == b.overlays && a.series == b.series && a.secondary.has_value() == b.secondary.has_value() &&
-         (!a.secondary || Access::SameScale(*a.secondary, *b.secondary)) && a.kind == b.kind && a.area_mode == b.area_mode && a.bar_mode == b.bar_mode &&
+  return a.data == b.data && a.histogram == b.histogram && a.radar == b.radar && a.overlays == b.overlays &&
+         a.series == b.series && a.secondary.has_value() == b.secondary.has_value() &&
+         (!a.secondary || Access::SameScale(*a.secondary, *b.secondary)) && a.kind == b.kind &&
+         a.area_mode == b.area_mode && a.bar_mode == b.bar_mode &&
          a.baseline == b.baseline && Access::SameScale(a.x, b.x) && Access::SameScale(a.y, b.y);
 }
 
 // Stacking uses the same category grid as single-kind charts. Each (kind, axis) pair owns one accumulator.
 static Model ComboModel(const Config& c) {
-  Require(!c.secondary || !Access::Category(*c.secondary), "A secondary axis requires a numeric scale");
   Model model;
   const auto count = c.series.size();
   model.series.resize(count);
@@ -780,7 +782,7 @@ Geometry BuildGeometry(const Config& c, const Model& model, Rect plot, const std
         const bool keep = std::find(pinned.begin(), pinned.end(), identity) != pinned.end();
         if (!representatives.insert(cell).second && !keep) continue;
       }
-      contour.marks.push_back(result.marks.size());
+      if (series.kind == Kind::Line || series.kind == Kind::Area) contour.marks.push_back(result.marks.size());
       result.marks.push_back(mark);
     }
     if (series.kind == Kind::Line || series.kind == Kind::Area) flush();

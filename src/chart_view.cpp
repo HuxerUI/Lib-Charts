@@ -170,12 +170,10 @@ Path BarPath(const Mark& mark, ChartOrientation orientation, float radius) {
 enum class Highlight { Hover, Selection, Cursor };
 
 std::string FormatDataLabel(const Config& c, const Mark& mark) {
-  const auto info = DatumInfo(*c.data, mark);
   const auto& options = *c.data_labels;
   const auto raw = *c.data->entries[mark.series].index->samples[mark.sample].y;
   if (options.formatter) return options.formatter(raw);
-  if (info.normalized_value && options.value != ChartLabelValue::Raw)
-    return Number(*info.normalized_value * 100.0) + "%";
+  if (mark.normalized && options.value != ChartLabelValue::Raw) return Number(*mark.normalized * 100.0) + "%";
   if (c.histogram) return Format(c.y, mark.source.y);
   return Format(ValueAxis(c, mark.series), raw);
 }
@@ -252,10 +250,26 @@ void PaintCartesianMarks(PaintContext& paint, const Presentation& p, const Geome
   }
 }
 
-void PaintCartesianDataLabels(PaintContext& paint, const Presentation& p, const CartesianSurfaceLayout& layout,
-                              float opacity, TextMeasurer* measurer) {
+void MeasureDataLabels(const Presentation& p, CartesianSurfaceLayout& layout, TextMeasurer* measurer) {
   const auto& c = *p.config;
-  if (!c.data_labels || !c.data_labels->visible || opacity <= 0.0F) return;
+  layout.labels.clear();
+  if (!c.data_labels || !c.data_labels->visible) return;
+  const auto style = c.data_labels->text.value_or(*p.style.axis.text);
+  layout.labels.reserve(layout.geometry.marks.size());
+  for (const auto& mark : layout.geometry.marks) {
+    auto& label = layout.labels.emplace_back();
+    if (mark.kind == Kind::Bar ? !mark.bounds.Intersects(layout.plot) : !layout.plot.Contains(mark.point)) continue;
+    label.text = FormatDataLabel(c, mark);
+    if (label.text.empty()) continue;
+    const auto metrics = MeasureChartTextRun(label.text, style, p.shaping, measurer);
+    label.size = {std::max(8.0F, metrics.advance + 4.0F), std::max(8.0F, metrics.font_metrics.LineHeight())};
+  }
+}
+
+void PaintCartesianDataLabels(PaintContext& paint, const Presentation& p, const CartesianSurfaceLayout& layout,
+                              float opacity) {
+  const auto& c = *p.config;
+  if (layout.labels.empty() || opacity <= 0.0F) return;
   auto label_style = c.data_labels->text.value_or(*p.style.axis.text);
   label_style.foreground.alpha *= opacity;
   const Rect bounds = layout.bounds;
@@ -264,14 +278,13 @@ void PaintCartesianDataLabels(PaintContext& paint, const Presentation& p, const 
   const bool horizontal_bar = c.kind == Kind::Bar && c.orientation == ChartOrientation::Horizontal;
   const bool stacked_bar = c.bar_mode != BarMode::Grouped;
   std::vector<Rect> placed;
-  for (const auto& mark : layout.geometry.marks) {
-    if (mark.kind != Kind::Bar && !plot.Contains(mark.point)) continue;
-    if (mark.kind == Kind::Bar && !mark.bounds.Intersects(plot)) continue;
-    const std::string text = FormatDataLabel(c, mark);
+  for (std::size_t i = 0; i < layout.labels.size(); ++i) {
+    const auto& label = layout.labels[i];
+    const auto& text = label.text;
     if (text.empty()) continue;
-    const auto metrics = MeasureChartTextRun(text, label_style, p.shaping, measurer);
-    const float w = std::max(8.0F, metrics.advance + 4.0F);
-    const float h = std::max(8.0F, metrics.font_metrics.LineHeight());
+    const auto& mark = layout.geometry.marks[i];
+    const float w = label.size.width;
+    const float h = label.size.height;
     Rect box{};
     TextAlign align = TextAlign::Center;
     if (mark.kind == Kind::Bar) {
@@ -323,7 +336,7 @@ void PaintCartesianDataLabels(PaintContext& paint, const Presentation& p, const 
     if (c.data_labels->avoid_overlap && std::any_of(placed.begin(), placed.end(), [&](const Rect& other) { return other.Intersects(padded); })) {
       continue;
     }
-    placed.push_back(padded);
+    if (c.data_labels->avoid_overlap) placed.push_back(padded);
     paint.DrawText(box, text, label_style,
                    {.shaping = p.shaping, .align = align,
                     .vertical_align = TextVerticalAlign::Center, .wrap = TextWrap::NoWrap});
@@ -349,14 +362,20 @@ public:
     else if (previous.viewport != next.viewport) ApplyViewport(model_, next.viewport);
     // Keep model rebuilding separate from layout and paint invalidation: a visual-only update need not
     // recompute domains or stacks, while a selection-only update can refresh pins without measuring axes.
-    const bool changed_geometry = changed_model || previous.viewport != next.viewport || previous.interpolation != next.interpolation ||
+    const bool changed_geometry = changed_model || previous.viewport != next.viewport ||
+        previous.interpolation != next.interpolation ||
         previous.orientation != next.orientation || previous.sampling != next.sampling ||
         previous.scatter_sampling != next.scatter_sampling || previous.size_scale != next.size_scale ||
         !SameMarkerGeometry(spec_.presentation->markers, spec.presentation->markers);
     dirty_layout_ = dirty_layout_ || changed_geometry || !Access::Equal(previous.x, next.x) ||
         !Access::Equal(previous.y, next.y) ||
-        (previous.secondary && next.secondary && !Access::Equal(*previous.secondary, *next.secondary)) || spec_.presentation->style.axis != spec.presentation->style.axis ||
+        (previous.secondary && next.secondary && !Access::Equal(*previous.secondary, *next.secondary)) ||
+        spec_.presentation->style.axis != spec.presentation->style.axis ||
         spec_.presentation->categories != spec.presentation->categories ||
+        spec_.presentation->rows != spec.presentation->rows ||
+        spec_.presentation->x_tick_labels != spec.presentation->x_tick_labels ||
+        spec_.presentation->y_tick_labels != spec.presentation->y_tick_labels ||
+        spec_.presentation->secondary_tick_labels != spec.presentation->secondary_tick_labels ||
         spec_.presentation->shaping != spec.presentation->shaping ||
         previous.data_labels != next.data_labels || previous.legend != next.legend ||
         spec_.presentation->cells != spec.presentation->cells;
@@ -374,7 +393,7 @@ public:
     // is borrowed only for this pass; cached tick metrics let unchanged frames avoid measuring again.
     enabled_ = node.IsEnabled();
     const auto bounds = node.ContentBounds();
-    if (bounds != layout_.bounds) dirty_layout_ = true;
+    if (bounds != layout_.surface_bounds) dirty_layout_ = true;
     if (!dirty_layout_) {
       if (!animation_dirty_) return PaintInvalidation::None;
       if (animation_from_ && animation_target_) {
@@ -622,7 +641,7 @@ private:
 
   const ViewConfig& C() const { return *spec_.config; }
 
-  float Slop() const { return *P().style.interaction.hit_slop; }
+  float Slop() const { return C().heatmap ? 0.0F : *P().style.interaction.hit_slop; }
 
   ChartDatumInfo Info(std::size_t i) const { return DatumInfo(*C().data, layout_.geometry.marks[i]); }
 
@@ -753,7 +772,7 @@ private:
   }
 
   std::optional<Mark> Project(std::size_t series, std::size_t sample) const {
-    if (C().radar || C().heatmap) {
+    if (C().radar || C().heatmap || C().histogram) {
       for (const auto& mark : layout_.geometry.marks)
         if (mark.series == series && mark.sample == sample) return mark;
       return {};
@@ -807,7 +826,8 @@ private:
       return {};
     }
     if (C().kind != Kind::Scatter) {
-      const bool forward = horizontal ? key == Key::ArrowRight : key == Key::ArrowDown;
+      const bool forward = (horizontal ? key == Key::ArrowRight : key == Key::ArrowDown) !=
+                           (C().heatmap && Access::Reversed(C().y));
       auto s = static_cast<std::ptrdiff_t>(from.series);
       while ((s += forward ? 1 : -1) >= 0 && s < static_cast<std::ptrdiff_t>(model_.series.size())) {
         const auto& samples = model_.series[static_cast<std::size_t>(s)];
@@ -1113,13 +1133,14 @@ std::shared_ptr<const Presentation> ResolvePresentation(
 CartesianSurfaceLayout LayoutCartesianSurface(
     const Presentation& p, const Model& model, Rect bounds,
     TextMeasurer* measurer, std::span<const ChartDatumIdentity> pinned) {
-  CartesianSurfaceLayout out{.bounds = bounds, .exact_metrics = measurer != nullptr};
+  CartesianSurfaceLayout out{.surface_bounds = bounds, .bounds = bounds, .exact_metrics = measurer != nullptr};
   if (bounds.IsEmpty()) return out;
   const auto& c = *p.config;
   const bool horizontal = c.kind == Kind::Bar && c.orientation == ChartOrientation::Horizontal;
   if (c.radar) {
     out.y_ticks = Ticks(c.y, model.y, std::min(bounds.width, bounds.height) / 2, p, false, measurer);
     LayoutRadar(p, model, out, measurer);
+    MeasureDataLabels(p, out, measurer);
     return out;
   }
   if (c.heatmap && c.legend.visible) LayoutHeatmapLegend(out, bounds, c.legend.placement);
@@ -1162,6 +1183,7 @@ CartesianSurfaceLayout LayoutCartesianSurface(
   out.plot = {bounds.x + left, bounds.y + top, std::max(0.0F, bounds.width - left - right),
               std::max(0.0F, bounds.height - top - bottom)};
   out.geometry = BuildGeometry(c, model, out.plot, p.markers, pinned);
+  MeasureDataLabels(p, out, measurer);
   float last_right = -std::numeric_limits<float>::infinity();
   for (auto& t : out.x_ticks) {
     t.position = out.plot.x + static_cast<float>(AxisFraction(horizontal_axis, t.value, horizontal ? model.y : model.x)) * out.plot.width;
@@ -1198,7 +1220,7 @@ CartesianSurfaceLayout LayoutCartesianSurface(
 }
 
 void PaintCartesianSurface(PaintContext& paint, const Presentation& p, const Model& model,
-                           const CartesianSurfaceLayout& layout, float opacity, TextMeasurer* measurer) {
+                           const CartesianSurfaceLayout& layout, float opacity) {
   const auto& c = *p.config;
   const Rect bounds = layout.bounds;
   const Rect plot = layout.plot;
@@ -1210,7 +1232,7 @@ void PaintCartesianSurface(PaintContext& paint, const Presentation& p, const Mod
   if (c.radar) {
     PaintRadarAxes(paint, p, layout);
     PaintCartesianMarks(paint, p, layout.geometry, opacity);
-    PaintCartesianDataLabels(paint, p, layout, opacity, measurer);
+    PaintCartesianDataLabels(paint, p, layout, opacity);
     if (!model.count) paint.DrawText(plot, p.empty_label, *p.style.axis.text,
         {.shaping = p.shaping, .align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
     return;
@@ -1277,11 +1299,11 @@ void PaintCartesianSurface(PaintContext& paint, const Presentation& p, const Mod
     PaintOverlays(paint, p, model, plot, true);
     if (!c.heatmap) PaintCartesianMarks(paint, p, layout.geometry, opacity);
     PaintOverlays(paint, p, model, plot, false);
+    if (c.heatmap) PaintHeatmap(paint, p, layout, opacity);
     if (model.count == 0) paint.DrawText(plot, p.empty_label, *p.style.axis.text,
         {.shaping = p.shaping, .align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
   }
-  if (c.heatmap) PaintHeatmap(paint, p, layout, opacity);
-  if (model.count > 0) PaintCartesianDataLabels(paint, p, layout, opacity, measurer);
+  if (model.count > 0) PaintCartesianDataLabels(paint, p, layout, opacity);
 }
 
 // Use compact representative geometry without reducing resolved brushes to a single palette color.

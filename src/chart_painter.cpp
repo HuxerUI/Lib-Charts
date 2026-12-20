@@ -306,7 +306,7 @@ void ChartPainter::Paint(PaintContext& paint, Rect bounds, const ChartPaintOptio
     }
     if (!content.IsEmpty()) {
       const auto layout = LayoutCartesianSurface(*presentation, *impl_->model, content, options.text_measurer);
-      PaintCartesianSurface(paint, *presentation, *impl_->model, layout, 1.0F, options.text_measurer);
+      PaintCartesianSurface(paint, *presentation, *impl_->model, layout);
     }
     return;
   }

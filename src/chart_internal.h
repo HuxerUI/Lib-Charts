@@ -401,10 +401,22 @@ struct TickLayout {
   bool show_label = true;
 };
 
+/// Measured label at the corresponding retained mark index.
+struct MarkLabel {
+  /// Formatter output retained through animations.
+  std::string text;
+  /// Text extent including label padding.
+  Size size;
+};
+
 /// Cartesian layout in local DIPs after title and legend placement.
 struct CartesianSurfaceLayout {
+  /// Original labels and exact or estimated measurements, independent of animation progress.
+  std::vector<MarkLabel> labels;
   /// Local space reserved for an informational color ramp.
   Rect ramp;
+  /// Full input size, including any heatmap ramp reserved outside the axes.
+  Rect surface_bounds;
   /// Clip rectangle for axes, marks and labels.
   Rect bounds;
   /// Inner rectangle used for data projection and clipping marks.
@@ -629,7 +641,7 @@ void PaintRadarAxes(PaintContext& paint, const Presentation& presentation, const
 
 void PaintCartesianSurface(
     PaintContext& paint, const Presentation& presentation, const Model& model,
-    const CartesianSurfaceLayout& layout, float opacity = 1.0F, TextMeasurer* measurer = nullptr);
+    const CartesianSurfaceLayout& layout, float opacity = 1.0F);
 
 void PaintLegendSwatch(PaintContext& paint, Size size, Kind kind, const MarkStyle& style);
 

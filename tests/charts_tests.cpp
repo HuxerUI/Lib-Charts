@@ -74,6 +74,12 @@ void ComboTests() {
   Check(model.y == ChartNumericDomain{-5, 20} && model.secondary.max == 100, "Independent value axes");
   const auto geometry = BuildGeometry(config, model, {0, 0, 300, 120}, std::vector<ChartMarkerStyle>(2));
   Check(geometry.marks.size() == 6 && geometry.contours.size() == 1, "Mixed mark families");
+  const auto sparse = MakeConfig(BarChartSpec{.data = CategoryChartData(
+      {{"a", "A"}, {"b", "B"}, {"c", "C"}, {"d", "D"}},
+      {CategorySeries("s", "S", {{"a", "a", 1}, {"b", "b", 2}, {"d", "d", 4}})})});
+  const auto bars = BuildGeometry(sparse, BuildModel(sparse), {0, 0, 400, 120}, {ChartMarkerStyle{}});
+  Check(bars.contours.empty(), "Missing categories never connect adjacent bars with line contours");
+  Reject([] { Discard(ChartPainter(ComboChartSpec{.secondary_y_axis = ChartAxis::Category()})); });
   Check(geometry.marks[0].point.x == geometry.marks[3].point.x && geometry.marks[3].point.y == 70, "Shared centers");
   Check(Hit(geometry, {50, 85}, 0) == 0, "Bar hit inside a combo");
   spec.series["second"] = BarSeriesOptions{};
@@ -181,6 +187,11 @@ void HeatmapTests() {
   const auto model = BuildModel(config);
   auto g = BuildGeometry(config, model, {0, 0, 200, 100}, std::vector<ChartMarkerStyle>(2));
   Check(g.marks.size() == 3 && !Hit(g, {150, 75}, 0), "Missing cells stay empty");
+  const auto p = ResolvePresentation(std::make_shared<const Config>(config), {}, {}, {}, "");
+  const Rect bounds{0, 0, 300, 180};
+  const auto layout = LayoutCartesianSurface(*p, model, bounds, nullptr);
+  Check(layout.surface_bounds == bounds && layout.bounds.height < bounds.height && !layout.ramp.IsEmpty(),
+        "Ramp allocation preserves the original retained surface bounds");
   const auto zero = Hit(g, {150, 25}, 0);
   Check(zero.has_value(), "Zero-valued cells remain interactive");
   const auto info = DatumInfo(*config.data, g.marks[*zero]);
@@ -542,6 +553,22 @@ public:
 private:
   std::vector<std::function<void()>> pending_;
 };
+
+void MeasuredLabelTests() {
+  TestPlatform platform;
+  const auto c = std::make_shared<const Config>(MakeConfig(BarChartSpec{
+      .data = Categories(), .data_labels = {.visible = true, .formatter = [](double) { return std::string("amount"); }}}));
+  const auto p = ResolvePresentation(c, FlatLightThemeSpec(), {}, {}, "");
+  const auto model = BuildModel(*c);
+  const auto layout = LayoutCartesianSurface(*p, model, {0, 0, 600, 320}, &platform);
+  Check(layout.labels.size() == 6 && layout.labels[0].size.width == 46, "Labels use the supplied text measurer");
+  const auto calls = platform.measurements;
+  Drawing drawing;
+  PaintContext ctx(drawing, layout.bounds);
+  PaintCartesianSurface(ctx, *p, model, layout);
+  ctx.Finish();
+  Check(platform.measurements == calls, "Painting reuses measured labels without retaining a text measurer");
+}
 
 Kind legend_kind = Kind::Line;
 int legend_layer = 0;
@@ -2066,6 +2093,7 @@ int main() {
     PieStyleValidationTests();
     ControlledTests();
     ScatterNavigationTests();
+    MeasuredLabelTests();
     ExtensionTests();
     OffscreenPainterTests();
     std::cout << checks << " checks passed\n";
