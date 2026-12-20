@@ -14,6 +14,7 @@ template <class Spec> Config SeriesConfig(Kind kind, Spec& spec, std::shared_ptr
   config.appearance = std::move(spec.appearance);
   config.style = std::move(spec.style);
   for (auto& [key, style] : spec.series_styles) config.series_styles.emplace(key, std::move(style));
+  config.overlays = std::move(spec.overlays);
   config.legend = spec.legend;
   if (spec.data_labels.visible) {
     config.data_labels = std::make_shared<const ChartDataLabelOptions>(std::move(spec.data_labels));
@@ -65,6 +66,7 @@ Config MakeConfig(ComboChartSpec&& spec) {
   c.area_mode = spec.area_mode;
   c.series.resize(c.data->entries.size());
   for (auto& [key, options] : spec.series) SetComboSeries(c, key, std::move(options));
+  c.overlays = std::move(spec.overlays);
   c.legend = spec.legend;
   if (spec.data_labels.visible) c.data_labels = std::make_shared<const ChartDataLabelOptions>(std::move(spec.data_labels));
   return c;
@@ -142,6 +144,10 @@ template <class D> D ChartComponent<D>::Accessibility(ChartAccessibilityOptions 
 
 template <class D> D ChartComponent<D>::DataLabels(ChartDataLabelOptions value) && {
   return Change([&](Config& c) { c.data_labels = std::make_shared<const ChartDataLabelOptions>(std::move(value)); });
+}
+
+template <class D> D ChartComponent<D>::Overlay(ChartOverlay value) && {
+  return Change([&](Config& c) { c.overlays.push_back(std::move(value)); });
 }
 
 template class ChartComponent<ComboChart>;

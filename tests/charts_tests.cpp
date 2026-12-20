@@ -83,6 +83,25 @@ void ComboTests() {
   Reject([&] { Discard(ChartPainter(spec)); });
 }
 
+void OverlayTests() {
+  const auto data = XYChartData({XYSeries("s", "S", {{"a", 0, 2}, {"b", 2, 6}, {"c", 10, 22},
+                                                     {"d", 11, {}}, {"e", 12, 26}})});
+  auto c = MakeConfig(LineChartSpec{.data = data, .overlays = {
+      ChartTrendline{"s"}, ChartMovingAverage{"s", 2}, ChartReferenceBand{.range = {-100, 100}}}});
+  const auto model = BuildModel(c);
+  Check(model.overlay_paths[0].size() == 2 && std::abs(model.overlay_paths[0].back()->y - 26) < 1e-8,
+        "Regression uses actual x values");
+  const auto& average = model.overlay_paths[1];
+  Check(average.size() == 3 && average[0]->y == 4 && average[1]->y == 14 && !average[2], "Mean stops at gaps");
+  Check(model.y == ChartNumericDomain{2, 26}, "Overlays do not affect the domain");
+  c.overlays = {ChartMovingAverage{"s", 0}};
+  Reject([&] { Discard(BuildModel(c)); });
+  c.overlays = {ChartReferenceLine{.axis = ChartReferenceAxis::SecondaryY}};
+  Reject([&] { Discard(BuildModel(c)); });
+  c.overlays = {ChartTrendline{"missing"}};
+  Reject([&] { Discard(BuildModel(c)); });
+}
+
 void DataTests() {
   Reject([] { XYChartData({XYSeries("s", "S", {{"a", 1, 2}, {"b", 1, 3}})}); });
   Reject([] { XYChartData({XYSeries("s", "S", {{"a", 0, 2}, {"a", 1, 3}})}); });
@@ -1817,6 +1836,7 @@ int main() {
   try {
     ScaleTests();
     ComboTests();
+    OverlayTests();
     DataTests();
     GeometryTests();
     ProjectionTests();

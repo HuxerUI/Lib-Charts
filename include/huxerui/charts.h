@@ -861,6 +861,79 @@ struct ChartDataLabelOptions {
   std::optional<TextStyle> text;
 };
 
+/// A least-squares line fitted to all nonmissing original values of one visible series.
+struct ChartTrendline {
+  /// Stable source series key.
+  std::string series_key;
+  /// Defaults to the source series stroke.
+  std::optional<Brush> stroke;
+  /// Defaults to a dashed line.
+  std::optional<StrokeStyle> stroke_style;
+  /// Optional annotation at the last fitted point.
+  StringVariant label;
+
+  bool operator==(const ChartTrendline&) const = default;
+};
+
+/// A trailing arithmetic mean. Missing observations restart the window.
+struct ChartMovingAverage {
+  /// Stable source series key. Scatter samples are ordered by x.
+  std::string series_key;
+  /// Number of consecutive samples required for each mean. Must be positive.
+  std::size_t window = 3;
+  /// Defaults to the source series stroke.
+  std::optional<Brush> stroke;
+  /// Optional line width, joins and dash pattern.
+  std::optional<StrokeStyle> stroke_style;
+  /// Optional annotation at the last complete window.
+  StringVariant label;
+
+  bool operator==(const ChartMovingAverage&) const = default;
+};
+
+/// Logical axis roles, independent of horizontal bar orientation.
+enum class ChartReferenceAxis {
+  /// Numeric position axis.
+  X,
+  /// Primary value axis.
+  Y,
+  /// Secondary value axis of a ComboChart.
+  SecondaryY
+};
+
+/// A constant threshold on a numeric or time scale.
+struct ChartReferenceLine {
+  /// Axis providing the coordinate.
+  ChartReferenceAxis axis = ChartReferenceAxis::Y;
+  /// Finite position in data units.
+  double value = 0.0;
+  /// Optional annotation along the line.
+  StringVariant label;
+  /// Defaults to the axis line color.
+  std::optional<Brush> stroke;
+  /// Optional line width and dash pattern.
+  std::optional<StrokeStyle> stroke_style;
+
+  bool operator==(const ChartReferenceLine&) const = default;
+};
+
+/// A shaded interval behind the data, clipped to the current plot.
+struct ChartReferenceBand {
+  /// Axis providing the interval.
+  ChartReferenceAxis axis = ChartReferenceAxis::Y;
+  /// Strictly increasing endpoints in data units.
+  ChartNumericDomain range;
+  /// Optional annotation inside the band.
+  StringVariant label;
+  /// Defaults to the theme grid color.
+  std::optional<Brush> fill;
+
+  bool operator==(const ChartReferenceBand&) const = default;
+};
+
+/// Static analytical or reference decoration. Overlays never expand the data domain.
+using ChartOverlay = std::variant<ChartTrendline, ChartMovingAverage, ChartReferenceLine, ChartReferenceBand>;
+
 /// Describes a line chart for LineChart or ChartPainter. Keyed styles override the chart-wide style.
 /// An unset x_axis follows the data type, including when the snapshot is replaced.
 struct LineChartSpec {
@@ -886,6 +959,8 @@ struct LineChartSpec {
   ChartLegendOptions legend;
   /// Optional labels for the plotted ordinates, hidden by default.
   ChartDataLabelOptions data_labels;
+  /// Decorations in declaration order, using the same scale and clip as the data.
+  std::vector<ChartOverlay> overlays;
 };
 
 /// Describes an area chart for AreaChart or ChartPainter. An unset x_axis follows the data type.
@@ -917,6 +992,8 @@ struct AreaChartSpec {
   ChartLegendOptions legend;
   /// Optional labels at the upper edge of each area, hidden by default.
   ChartDataLabelOptions data_labels;
+  /// Decorations in declaration order, using the same scale and clip as the data.
+  std::vector<ChartOverlay> overlays;
 };
 
 /// Describes a bar chart for BarChart or ChartPainter. Axis roles stay the same in either orientation.
@@ -943,6 +1020,8 @@ struct BarChartSpec {
   ChartLegendOptions legend;
   /// Optional labels for individual bars or stack segments, hidden by default.
   ChartDataLabelOptions data_labels;
+  /// Decorations in declaration order, using the same scale and clip as the data.
+  std::vector<ChartOverlay> overlays;
 };
 
 /// Describes a scatter or bubble chart for ScatterChart or ChartPainter.
@@ -969,6 +1048,8 @@ struct ScatterChartSpec {
   ChartLegendOptions legend;
   /// Optional labels for the y values of displayed points, hidden by default.
   ChartDataLabelOptions data_labels;
+  /// Decorations in declaration order, using the same scale and clip as the data.
+  std::vector<ChartOverlay> overlays;
 };
 
 /// Selects the independently scaled value axis of a combination series.
@@ -1036,6 +1117,8 @@ struct ComboChartSpec {
   ChartLegendOptions legend;
   /// Labels for all visible series.
   ChartDataLabelOptions data_labels;
+  /// Decorations in declaration order, using the same scale and clip as the data.
+  std::vector<ChartOverlay> overlays;
 };
 
 /// Describes a pie or donut for PieChart or ChartPainter. Only the chart-wide style controls geometry.
@@ -1136,6 +1219,9 @@ public:
   /// @return The updated chart declaration.
   /// @see ChartDataLabelOptions
   Derived DataLabels(ChartDataLabelOptions value) &&;
+
+  /// Adds one static decoration without changing the data snapshot or axis domain.
+  Derived Overlay(ChartOverlay value) &&;
 protected:
   explicit ChartComponent(std::shared_ptr<const ViewConfig> config);
 

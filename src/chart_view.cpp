@@ -943,6 +943,14 @@ std::shared_ptr<const Presentation> ResolvePresentation(
   Merge(out->style, c.appearance);
   Nonnegative(*out->style.axis.width);
   Nonnegative(*out->style.legend.spacing);
+  for (const auto& item : c.overlays) {
+    std::visit([&](const auto& overlay) {
+      out->overlay_labels.push_back(ChartText(overlay.label));
+      if constexpr (requires { overlay.stroke_style; }) {
+        if (overlay.stroke_style) ValidateStroke(*overlay.stroke_style);
+      }
+    }, item);
+  }
   out->title = ChartText(c.title);
   out->x_title = ChartText(Access::Title(c.x));
   out->y_title = ChartText(Access::Title(c.y));
@@ -1138,7 +1146,9 @@ void PaintCartesianSurface(PaintContext& paint, const Presentation& p, const Mod
       *p.style.axis.text, {.shaping = p.shaping, .wrap = TextWrap::NoWrap});
   {
     ClipGuard plot_clip(paint, plot);
+    PaintOverlays(paint, p, model, plot, true);
     PaintCartesianMarks(paint, p, layout.geometry, opacity);
+    PaintOverlays(paint, p, model, plot, false);
     if (model.count == 0) paint.DrawText(plot, p.empty_label, *p.style.axis.text,
         {.shaping = p.shaping, .align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
   }

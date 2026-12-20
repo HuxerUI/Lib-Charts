@@ -91,7 +91,7 @@ struct PieConfig : PieChartSpec {
 
 using SeriesStyle = std::variant<LineChartStyle, AreaChartStyle, BarChartStyle, ScatterChartStyle>;
 
-/// Common Cartesian drawing inputs after axis inference and chart-specific defaults.
+/// Per-series geometry options for heterogeneous categorical data.
 struct SeriesLayout {
   /// Rendering and stacking group for this input series.
   Kind kind = Kind::Line;
@@ -105,7 +105,10 @@ struct SeriesLayout {
   bool operator==(const SeriesLayout&) const = default;
 };
 
+/// Common Cartesian drawing inputs after axis inference and chart-specific defaults.
 struct Config {
+  /// Analysis and reference annotations in input order.
+  std::vector<ChartOverlay> overlays;
   /// Optional second value axis shared by all right-bound series.
   std::optional<ChartAxis> secondary;
   /// Combo options indexed in snapshot order. Empty for homogeneous plots.
@@ -172,7 +175,14 @@ struct ModelSample {
   bool exposed = true;
   std::optional<double> normalized;
 };
+struct NumericPoint {
+  double x = 0.0;
+  double y = 0.0;
+};
+
 struct Model {
+  /// Unreduced analytical paths in scale space. Null points separate discontinuous runs.
+  std::vector<std::vector<std::optional<NumericPoint>>> overlay_paths;
   std::vector<std::vector<ModelSample>> series;
   ChartNumericDomain x;
   ChartNumericDomain y;
@@ -185,10 +195,6 @@ struct Model {
   std::size_t count = 0;
 };
 
-struct NumericPoint {
-  double x = 0.0;
-  double y = 0.0;
-};
 struct Mark {
   /// Resolved shape family used by hit testing and highlighting.
   Kind kind = Kind::Line;
@@ -267,6 +273,8 @@ struct MarkStyle {
 
 /// Cartesian styles and text resolved for one theme and locale before layout.
 struct Presentation {
+  /// Resolved labels, including empty entries, indexed by overlay.
+  std::vector<std::string> overlay_labels;
   /// Source snapshot retained for axis options and datum lookup.
   std::shared_ptr<const Config> config;
   /// Chart-wide styling after theme and specification overrides.
@@ -439,6 +447,10 @@ void ValidateConfig(const Config& config);
 void ValidatePieConfig(const PieChartSpec& config);
 
 bool SameModel(const Config& a, const Config& b);
+
+void BuildOverlays(const Config& config, Model& model);
+
+void PaintOverlays(PaintContext& paint, const Presentation& presentation, const Model& model, Rect plot, bool bands);
 
 Model BuildModel(const Config& config);
 

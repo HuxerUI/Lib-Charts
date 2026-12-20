@@ -439,7 +439,7 @@ void ValidateConfig(const Config& c) {
 
 // Only data-space changes invalidate domains and stacks. Sampling, orientation and styling belong to later stages.
 bool SameModel(const Config& a, const Config& b) {
-  return a.data == b.data && a.series == b.series && a.secondary.has_value() == b.secondary.has_value() &&
+  return a.data == b.data && a.overlays == b.overlays && a.series == b.series && a.secondary.has_value() == b.secondary.has_value() &&
          (!a.secondary || Access::SameScale(*a.secondary, *b.secondary)) && a.kind == b.kind && a.area_mode == b.area_mode && a.bar_mode == b.bar_mode &&
          a.baseline == b.baseline && Access::SameScale(a.x, b.x) && Access::SameScale(a.y, b.y);
 }
@@ -506,7 +506,7 @@ static Model ComboModel(const Config& c) {
   return model;
 }
 
-Model BuildModel(const Config& c) {
+static Model SeriesModel(const Config& c) {
   ValidateConfig(c);
   if (!c.series.empty()) return ComboModel(c);
   Model result;
@@ -600,6 +600,12 @@ Model BuildModel(const Config& c) {
   result.y = Percent(c) && !Access::Domain(c.y) ? ChartNumericDomain{0.0, 1.0} : ScaleDomain(c.y, ymin, ymax);
   result.magnitude = std::isfinite(mmin) ? ChartNumericDomain{mmin, mmax} : ChartNumericDomain{0.0, 1.0};
   return result;
+}
+
+Model BuildModel(const Config& c) {
+  auto model = SeriesModel(c);
+  BuildOverlays(c, model);
+  return model;
 }
 
 std::optional<Mark> ProjectMark(const Config& c, const Model& model, Rect plot, std::size_t series,
