@@ -1428,10 +1428,10 @@ void PaintLegendSwatch(PaintContext& paint, Size size, Kind kind, const MarkStyl
   View content = surface;
   if (config->legend.visible && !config->heatmap) {
     switch (config->legend.placement) {
-      case ChartLegendPlacement::Top: content = Column {legend, surface}.With(Grow()); break;
-      case ChartLegendPlacement::Bottom: content = Column {surface, legend}.With(Grow()); break;
-      case ChartLegendPlacement::Start: content = Row {legend, surface}.With(Grow()); break;
-      case ChartLegendPlacement::End: content = Row {surface, legend}.With(Grow()); break;
+      case ChartLegendPlacement::Top: content = Column {legend, surface}.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch)); break;
+      case ChartLegendPlacement::Bottom: content = Column {surface, legend}.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch)); break;
+      case ChartLegendPlacement::Start: content = Row {legend, surface}.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch)); break;
+      case ChartLegendPlacement::End: content = Row {surface, legend}.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch)); break;
     }
   }
   if (presentation->title.empty()) return content;

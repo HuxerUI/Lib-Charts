@@ -1684,6 +1684,30 @@ View ExtensionApp() {
   };
 }
 
+View LegendLayoutApp() {
+  return FlatTheme {
+    Column {
+      ComboChart(Categories()).With(Frame{.width = 640, .height = 300}),
+      PolarAreaChart(PieChartData({{"a", "A", 1}, {"b", "B", 2}})).With(Frame{.width = 640, .height = 300}),
+    },
+  };
+}
+
+void LegendLayoutTests() {
+  const Application app{LegendLayoutApp};
+  TestPlatform platform;
+  platform.Start(app);
+  platform.SetWindowMetrics({.viewport = {640, 600}});
+  const auto frame = platform.BuildFrame().semantic_frame;
+  int charts = 0;
+  for (const auto& node : frame->nodes) {
+    if (node.role != SemanticRole::Image && !node.collection) continue;
+    Check(node.bounds.width == 640 && node.bounds.height > 180, "The legend must not constrain the plot to its intrinsic width");
+    ++charts;
+  }
+  Check(charts == 2, "Both chart families expose a nonempty plot with a bottom legend");
+}
+
 void ExtensionTests() {
   for (bool slices : {false, true}) {
     show_slices = slices;
@@ -2123,6 +2147,7 @@ int main() {
     ControlledTests();
     ScatterNavigationTests();
     MeasuredLabelTests();
+    LegendLayoutTests();
     ExtensionTests();
     OffscreenPainterTests();
     std::cout << checks << " checks passed\n";

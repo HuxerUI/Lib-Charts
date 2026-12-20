@@ -789,10 +789,10 @@ void PaintPieSurface(PaintContext& paint, const PiePresentation& p, const PieSur
     }
     View legend = Flow {items}.With(Spacing(presentation->legend_spacing));
     switch (config->legend.placement) {
-      case ChartLegendPlacement::Top: content = Column {legend, plot}.With(Grow(), Spacing(presentation->spacing)); break;
-      case ChartLegendPlacement::Bottom: content = Column {plot, legend}.With(Grow(), Spacing(presentation->spacing)); break;
-      case ChartLegendPlacement::Start: content = Row {legend, plot}.With(Grow(), Spacing(presentation->spacing)); break;
-      case ChartLegendPlacement::End: content = Row {plot, legend}.With(Grow(), Spacing(presentation->spacing)); break;
+      case ChartLegendPlacement::Top: content = Column {legend, plot}.With(Grow(), Spacing(presentation->spacing), CrossAlign(CrossAxisAlignment::Stretch)); break;
+      case ChartLegendPlacement::Bottom: content = Column {plot, legend}.With(Grow(), Spacing(presentation->spacing), CrossAlign(CrossAxisAlignment::Stretch)); break;
+      case ChartLegendPlacement::Start: content = Row {legend, plot}.With(Grow(), Spacing(presentation->spacing), CrossAlign(CrossAxisAlignment::Stretch)); break;
+      case ChartLegendPlacement::End: content = Row {plot, legend}.With(Grow(), Spacing(presentation->spacing), CrossAlign(CrossAxisAlignment::Stretch)); break;
     }
   }
   if (presentation->title.empty()) return content;
