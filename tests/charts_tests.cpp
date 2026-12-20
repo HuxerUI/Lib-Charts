@@ -55,6 +55,9 @@ void ScaleTests() {
   Check(Format(ChartAxis::Time(), -1) == "1969-12-31 23:59:59.999", "Negative timestamp");
   Check(ScaleTicks(ChartAxis::Time(), {0, 366.0 * 86400000}, 6).size() == 5, "UTC quarter ticks");
   Check(ScaleDomain(ChartAxis::Linear().Nice(), 2, 99) == ChartNumericDomain{0, 100}, "Rounded range");
+  const auto log = ChartAxis::Logarithmic().Domain({0.001, 1000});
+  const auto powers = ScaleTicks(log, ScaleDomain(log, 0, 0), 7);
+  Check(powers == std::vector<double>{-3, -2, -1, 0, 1, 2, 3}, "Exact powers at both logarithmic boundaries");
   const auto data = XYChartData({XYSeries("s", "Samples", {{"a", 1, 1}, {"b", 10, 10}, {"c", 100, 100}})});
   const auto config = MakeConfig(LineChartSpec{.data = data, .x_axis = ChartAxis::Logarithmic().Reversed(),
                                               .y_axis = ChartAxis::Logarithmic()});

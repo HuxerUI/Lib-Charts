@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 
 namespace huxerui::charts_detail {
 namespace {
@@ -55,7 +56,13 @@ std::vector<double> TimeTicks(ChartNumericDomain domain, double interval, std::s
 double ScaleValue(const ChartAxis& axis, double value) {
   if (!Access::Base(axis)) return value;
   Require(value > 0.0, "Logarithmic axes require positive data");
-  return std::log(value) / std::log(Access::Base(axis));
+  const double base = Access::Base(axis);
+  const double exponent = std::log(value) / std::log(base);
+  const double power = std::round(exponent);
+  // Division of rounded logarithms can put an exact power just outside the tick range.
+  if (exponent != power && std::abs(exponent - power) <= 4 * std::numeric_limits<double>::epsilon() * std::abs(power) &&
+      std::pow(base, power) == value) return power;
+  return exponent;
 }
 
 double AxisFraction(const ChartAxis& axis, double scaled, ChartNumericDomain domain) {
