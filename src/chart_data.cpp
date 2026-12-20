@@ -93,6 +93,12 @@ ChartDatumInfo DatumInfo(const Data& data, const Mark& mark) {
   const auto& sample = entry.index->samples.at(mark.sample);
   ChartDatumInfo result{.identity = {entry.key, {}}, .series_index = mark.series,
                        .datum_index = sample.original_index, .normalized_value = mark.normalized};
+  if (!data.cells.empty()) {
+    const auto& cell = data.cells[sample.original_index];
+    result.identity.datum_key = cell.column_key;
+    result.value = ChartHeatmapValue{cell.row_key, cell.column_key, cell.value};
+    return result;
+  }
   if (!data.bins.empty()) {
     const auto& bin = data.bins[sample.original_index];
     result.identity.datum_key = bin.key;

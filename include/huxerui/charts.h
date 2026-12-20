@@ -162,6 +162,7 @@ struct ScatterDatum {
 
 class WaterfallChart;
 class HistogramChart;
+class HeatmapChart;
 class RadarChart;
 
 namespace charts_detail {
@@ -449,6 +450,41 @@ public:
   std::span<const HistogramBin> Bins() const noexcept;
 
   bool operator==(const HistogramChartData&) const = default;
+
+private:
+  std::shared_ptr<const charts_detail::Data> data_;
+  friend struct charts_detail::Access;
+};
+
+/// A populated heatmap cell. Omitted pairs remain missing.
+struct HeatmapDatum {
+  /// Stable row key.
+  std::string row_key;
+  /// Stable column key.
+  std::string column_key;
+  /// Original finite measurement, including zero.
+  double value = 0;
+
+  bool operator==(const HeatmapDatum&) const = default;
+};
+
+/// Indexed sparse cells with independent row and column ordering.
+class HeatmapChartData {
+public:
+  /// Validates unique axis keys, known coordinates and at most one value per cell.
+  explicit HeatmapChartData(std::vector<ChartCategory> rows = {}, std::vector<ChartCategory> columns = {},
+                            std::vector<HeatmapDatum> cells = {});
+
+  /// Borrows the row table in display order.
+  std::span<const ChartCategory> Rows() const noexcept;
+
+  /// Borrows the column table in display order.
+  std::span<const ChartCategory> Columns() const noexcept;
+
+  /// Borrows populated cells in original input order.
+  std::span<const HeatmapDatum> Cells() const noexcept;
+
+  bool operator==(const HeatmapChartData&) const = default;
 
 private:
   std::shared_ptr<const charts_detail::Data> data_;
@@ -800,6 +836,38 @@ struct WaterfallChartStyle {
   bool operator==(const WaterfallChartStyle&) const = default;
 };
 
+/// One stop on a normalized continuous color scale.
+struct ChartColorStop {
+  /// Strictly increasing position in [0, 1].
+  double position = 0;
+  /// Color at this stop.
+  Color color;
+
+  bool operator==(const ChartColorStop&) const = default;
+};
+
+/// Linear interpolation of colors with clamping beyond the endpoints.
+struct ChartColorScale {
+  /// Explicit value range, or automatic bounds from all populated cells.
+  std::optional<ChartNumericDomain> domain;
+  /// At least two ordered stops or an empty list for theme defaults.
+  std::vector<ChartColorStop> stops;
+
+  bool operator==(const ChartColorScale&) const = default;
+};
+
+/// Heatmap cell geometry in logical pixels.
+struct HeatmapChartStyle {
+  /// Gap between adjacent cells.
+  std::optional<float> spacing;
+  /// Uniform cell corner radius.
+  std::optional<float> corner_radius;
+  /// Paint for missing cells. Absent by default.
+  std::optional<Brush> missing_fill;
+
+  bool operator==(const HeatmapChartStyle&) const = default;
+};
+
 /// Supplies optional chart-specific overrides through the SDK's typed Environment.
 ///
 /// This value does not establish a new complete visual theme. Within an existing SDK theme, resolution follows
@@ -836,6 +904,8 @@ struct ChartTheme {
   PolarAreaChartStyle polar_area;
   /// Default paint for cumulative changes and connectors.
   WaterfallChartStyle waterfall;
+  /// Default heatmap cell geometry and missing-value paint.
+  HeatmapChartStyle heatmap;
   /// Supplies the fallback value required by the SDK typed Environment contract.
   /// @return An empty override set that leaves chart defaults derived from the surrounding SDK theme.
   static ChartTheme Default() { return {}; }
@@ -915,9 +985,21 @@ struct ChartHistogramValue {
   bool operator==(const ChartHistogramValue&) const = default;
 };
 
+/// Original heatmap data associated with an actionable mark.
+struct ChartHeatmapValue {
+  /// Original row identifier.
+  std::string row_key;
+  /// Original column identifier.
+  std::string column_key;
+  /// Finite cell value before color mapping.
+  double value = 0;
+
+  bool operator==(const ChartHeatmapValue&) const = default;
+};
+
 /// Discriminated original value payload shared by selection, hover, tooltips and accessibility.
 /// Its alternative follows the source snapshot type, not the chart component displaying that snapshot.
-using ChartDatumValue = std::variant<ChartXYValue, ChartCategoryValue, ChartScatterValue, ChartSliceValue, ChartWaterfallValue, ChartHistogramValue>;
+using ChartDatumValue = std::variant<ChartXYValue, ChartCategoryValue, ChartScatterValue, ChartSliceValue, ChartWaterfallValue, ChartHistogramValue, ChartHeatmapValue>;
 
 /// Owns the stable identity and original data of one currently actionable chart datum.
 ///
@@ -1498,6 +1580,28 @@ struct HistogramChartSpec {
   std::vector<ChartOverlay> overlays;
 };
 
+/// Two category axes and a continuous color scale over sparse measurements.
+struct HeatmapChartSpec {
+  /// Row and column keys plus populated cells.
+  HeatmapChartData data{};
+  /// Optional chart heading.
+  StringVariant title;
+  /// Vertical categories. The first row is at the top by default.
+  ChartAxis row_axis = ChartAxis::Category();
+  /// Horizontal categories.
+  ChartAxis column_axis = ChartAxis::Category();
+  /// Color mapping independent of viewport.
+  ChartColorScale color_scale;
+  /// Shared axis and text styling.
+  ChartStyle appearance;
+  /// Per-cell spacing and rounding.
+  HeatmapChartStyle style;
+  /// Continuous, informational color ramp.
+  ChartLegendOptions legend{.interactive = false};
+  /// Labels centered on the cells.
+  ChartDataLabelOptions data_labels;
+};
+
 /// Supplies the drawing environment for one ChartPainter::Paint() call.
 /// The painter borrows the optional text measurer only for the duration of the call.
 struct ChartPaintOptions {
@@ -1579,7 +1683,7 @@ public:
   Derived DataLabels(ChartDataLabelOptions value) &&;
 
   /// Adds one static decoration without changing the data snapshot or axis domain.
-  Derived Overlay(ChartOverlay value) && requires (!std::is_same_v<Derived, RadarChart>);
+  Derived Overlay(ChartOverlay value) && requires (!std::is_same_v<Derived, RadarChart> && !std::is_same_v<Derived, HeatmapChart>);
 protected:
   explicit ChartComponent(std::shared_ptr<const ViewConfig> config);
 
@@ -1953,6 +2057,28 @@ public:
   HistogramChart Style(BarChartStyle value) &&;
 };
 
+/// Colors row and column intersections by their numeric values.
+class HeatmapChart final : public charts_detail::ChartComponent<HeatmapChart> {
+public:
+  /// Creates a View with default options for this immutable snapshot.
+  explicit HeatmapChart(HeatmapChartData data);
+
+  /// Shares the static drawing configuration used by ChartPainter.
+  explicit HeatmapChart(HeatmapChartSpec spec);
+
+  /// Sets the category axis for rows.
+  HeatmapChart RowAxis(ChartAxis value) &&;
+
+  /// Sets the category axis for columns.
+  HeatmapChart ColumnAxis(ChartAxis value) &&;
+
+  /// Sets the continuous scale and stops.
+  HeatmapChart ColorScale(ChartColorScale value) &&;
+
+  /// Configures cell geometry and missing cells.
+  HeatmapChart Style(HeatmapChartStyle value) &&;
+};
+
 /// Displays nonnegative values as proportional circular slices.
 ///
 /// Slice colors use the chart palette selected by stable datum key. SliceStyle() overrides the paint for
@@ -2138,6 +2264,9 @@ public:
 
   /// Captures a validated snapshot for offscreen histogram drawing.
   explicit ChartPainter(HistogramChartSpec spec);
+
+  /// Captures a validated snapshot for offscreen heatmap drawing.
+  explicit ChartPainter(HeatmapChartSpec spec);
 
   /// Creates a reusable pie or donut chart painter.
   /// @param spec Data and visual options captured by value for subsequent Paint() calls.

@@ -254,6 +254,9 @@ ChartPainter::ChartPainter(WaterfallChartSpec spec)
 ChartPainter::ChartPainter(HistogramChartSpec spec)
     : impl_(std::make_shared<const Impl>(charts_detail::MakeConfig(std::move(spec)))) {}
 
+ChartPainter::ChartPainter(HeatmapChartSpec spec)
+    : impl_(std::make_shared<const Impl>(charts_detail::MakeConfig(std::move(spec)))) {}
+
 ChartPainter::ChartPainter(PieChartSpec spec)
     : impl_(std::make_shared<const Impl>(charts_detail::SectorSpec{std::move(spec)})) {}
 
@@ -280,7 +283,7 @@ void ChartPainter::Paint(PaintContext& paint, Rect bounds, const ChartPaintOptio
     }
     PaintChartTitle(paint, content, presentation->title, *presentation->style.title,
                     presentation->shaping, 8.0F, options.text_measurer);
-    if (impl_->cartesian->legend.visible && !impl_->cartesian->data->entries.empty()) {
+    if (!impl_->cartesian->heatmap && impl_->cartesian->legend.visible && !impl_->cartesian->data->entries.empty()) {
       std::vector<StaticLegendItem> items;
       items.reserve(impl_->cartesian->data->entries.size());
       for (std::size_t i = 0; i < impl_->cartesian->data->entries.size(); ++i) {

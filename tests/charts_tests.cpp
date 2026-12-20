@@ -174,6 +174,22 @@ void HistogramTests() {
   Reject([] { HistogramChartData({{"a", 0, 3}, {"b", 2, 4}}); });
 }
 
+void HeatmapTests() {
+  const HeatmapChartData data({{"r", "Row"}, {"s", "Second"}}, {{"a", "A"}, {"b", "B"}},
+                              {{"r", "b", 0}, {"r", "a", 1}, {"s", "a", -2}});
+  const auto config = MakeConfig(HeatmapChartSpec{.data = data});
+  const auto model = BuildModel(config);
+  auto g = BuildGeometry(config, model, {0, 0, 200, 100}, std::vector<ChartMarkerStyle>(2));
+  Check(g.marks.size() == 3 && !Hit(g, {150, 75}, 0), "Missing cells stay empty");
+  const auto zero = Hit(g, {150, 25}, 0);
+  Check(zero.has_value(), "Zero-valued cells remain interactive");
+  const auto info = DatumInfo(*config.data, g.marks[*zero]);
+  Check(info.identity == ChartDatumIdentity{"r", "b"} && info.datum_index == 0 &&
+        std::get<ChartHeatmapValue>(info.value).value == 0, "Heatmap preserves input order and stable keys");
+  Reject([] { HeatmapChartData({{"r","R"}}, {{"a","A"}}, {{"r","a",1}, {"r","a",2}}); });
+  Reject([] { Discard(ChartPainter(HeatmapChartSpec{.color_scale = {.stops = {{0.5, {}}, {0.2, {}}}}})); });
+}
+
 void DataTests() {
   Reject([] { XYChartData({XYSeries("s", "S", {{"a", 1, 2}, {"b", 1, 3}})}); });
   Reject([] { XYChartData({XYSeries("s", "S", {{"a", 0, 2}, {"a", 1, 3}})}); });
@@ -1914,6 +1930,7 @@ int main() {
     RadarTests();
     WaterfallTests();
     HistogramTests();
+    HeatmapTests();
     DataTests();
     GeometryTests();
     ProjectionTests();

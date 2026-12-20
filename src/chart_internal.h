@@ -29,6 +29,9 @@ struct Entry {
   std::shared_ptr<const SampleIndex> index;
 };
 struct Data {
+  /// Row keys and populated heatmap cells. The category table supplies columns.
+  std::vector<ChartCategory> rows;
+  std::vector<HeatmapDatum> cells;
   /// Original weighted intervals and their total, computed once.
   std::vector<HistogramBin> bins;
   double total_weight = 0.0;
@@ -139,6 +142,9 @@ struct RadarOptions {
 
 /// Common Cartesian drawing inputs after axis inference and chart-specific defaults.
 struct Config {
+  /// Cell style and continuous scale for matrix data.
+  std::optional<HeatmapChartStyle> heatmap;
+  ChartColorScale color_scale;
   /// Present for bars spanning numeric intervals.
   std::optional<HistogramMode> histogram;
   /// Waterfall overrides and connection policy, present only for cumulative plots.
@@ -202,6 +208,8 @@ Config MakeConfig(RadarChartSpec&& spec);
 Config MakeConfig(WaterfallChartSpec&& spec);
 
 Config MakeConfig(HistogramChartSpec&& spec);
+
+Config MakeConfig(HeatmapChartSpec&& spec);
 
 Config MakeConfig(LineChartSpec&& spec);
 
@@ -318,6 +326,10 @@ struct MarkStyle {
 
 /// Cartesian styles and text resolved for one theme and locale before layout.
 struct Presentation {
+  /// Resolved row labels and cell appearance.
+  std::vector<std::string> rows;
+  HeatmapChartStyle cells;
+  ChartColorScale colors;
   /// Resolved increase, decrease and total styles for cumulative bars.
   std::vector<MarkStyle> step_styles;
   /// Resolved connector brush and stroke.
@@ -382,6 +394,8 @@ struct TickLayout {
 
 /// Cartesian layout in local DIPs after title and legend placement.
 struct CartesianSurfaceLayout {
+  /// Local space reserved for an informational color ramp.
+  Rect ramp;
   /// Clip rectangle for axes, marks and labels.
   Rect bounds;
   /// Inner rectangle used for data projection and clipping marks.
@@ -584,6 +598,14 @@ std::shared_ptr<const Presentation> ResolvePresentation(
 CartesianSurfaceLayout LayoutCartesianSurface(
     const Presentation& presentation, const Model& model, Rect bounds,
     TextMeasurer* measurer, std::span<const ChartDatumIdentity> pinned = {});
+
+void ResolveHeatmap(Presentation& p, const ChartTheme& charts, const ThemeSpec& theme);
+
+void LayoutHeatmapLegend(CartesianSurfaceLayout& layout, Rect& bounds, ChartLegendPlacement placement);
+
+void PaintHeatmapLegend(PaintContext& paint, const Presentation& p, Rect box);
+
+void PaintHeatmap(PaintContext& paint, const Presentation& p, const CartesianSurfaceLayout& layout, float opacity);
 
 void LayoutRadar(const Presentation& presentation, const Model& model, CartesianSurfaceLayout& layout,
                  TextMeasurer* measurer);

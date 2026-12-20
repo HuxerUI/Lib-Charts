@@ -132,6 +132,21 @@ Config MakeConfig(HistogramChartSpec&& spec) {
   return c;
 }
 
+Config MakeConfig(HeatmapChartSpec&& spec) {
+  Config c;
+  c.kind = Kind::Bar;
+  c.data = Access::DataOf(spec.data);
+  c.x = std::move(spec.column_axis);
+  c.y = std::move(spec.row_axis);
+  c.title = std::move(spec.title);
+  c.appearance = std::move(spec.appearance);
+  c.heatmap = std::move(spec.style);
+  c.color_scale = std::move(spec.color_scale);
+  c.legend = spec.legend;
+  if (spec.data_labels.visible) c.data_labels = std::make_shared<const ChartDataLabelOptions>(std::move(spec.data_labels));
+  return c;
+}
+
 Config MakeConfig(LineChartSpec&& spec) {
   return CurveConfig(Kind::Line, spec);
 }
@@ -206,7 +221,7 @@ template <class D> D ChartComponent<D>::DataLabels(ChartDataLabelOptions value) 
   return Change([&](Config& c) { c.data_labels = std::make_shared<const ChartDataLabelOptions>(std::move(value)); });
 }
 
-template <class D> D ChartComponent<D>::Overlay(ChartOverlay value) && requires (!std::is_same_v<D, RadarChart>) {
+template <class D> D ChartComponent<D>::Overlay(ChartOverlay value) && requires (!std::is_same_v<D, RadarChart> && !std::is_same_v<D, HeatmapChart>) {
   return Change([&](Config& c) { c.overlays.push_back(std::move(value)); });
 }
 
@@ -214,6 +229,7 @@ template class ChartComponent<ComboChart>;
 template class ChartComponent<RadarChart>;
 template class ChartComponent<WaterfallChart>;
 template class ChartComponent<HistogramChart>;
+template class ChartComponent<HeatmapChart>;
 template class ChartComponent<LineChart>;
 template class ChartComponent<AreaChart>;
 template class ChartComponent<BarChart>;
@@ -472,6 +488,27 @@ HistogramChart HistogramChart::Mode(HistogramMode value) && {
 
 HistogramChart HistogramChart::Style(BarChartStyle value) && {
   return Change([&](Config& c) { c.style = std::move(value); });
+}
+
+HeatmapChart::HeatmapChart(HeatmapChartData data) : HeatmapChart(HeatmapChartSpec{.data = std::move(data)}) {}
+
+HeatmapChart::HeatmapChart(HeatmapChartSpec spec)
+    : ChartComponent(std::make_shared<ViewConfig>(MakeConfig(std::move(spec)))) {}
+
+HeatmapChart HeatmapChart::RowAxis(ChartAxis value) && {
+  return Change([&](Config& c) { c.y = std::move(value); });
+}
+
+HeatmapChart HeatmapChart::ColumnAxis(ChartAxis value) && {
+  return Change([&](Config& c) { c.x = std::move(value); });
+}
+
+HeatmapChart HeatmapChart::ColorScale(ChartColorScale value) && {
+  return Change([&](Config& c) { c.color_scale = std::move(value); });
+}
+
+HeatmapChart HeatmapChart::Style(HeatmapChartStyle value) && {
+  return Change([&](Config& c) { c.heatmap = std::move(value); });
 }
 
 PieChart::PieChart(PieChartData data) : PieChart(PieChartSpec{.data = std::move(data)}) {}

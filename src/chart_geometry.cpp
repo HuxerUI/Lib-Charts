@@ -416,7 +416,16 @@ ChartNumericDomain AutoDomain(double min, double max, bool zero) {
 
 void ValidateConfig(const Config& c) {
   Require(Access::Category(c.x) == (c.data->kind == DataKind::Category), "Chart horizontal/category axis has the wrong scale");
-  Require(!Access::Category(c.y), "Chart value axis must be numeric");
+  Require(Access::Category(c.y) == c.heatmap.has_value(), "Incompatible chart value axis");
+  if (c.heatmap) {
+    if (c.color_scale.domain) ValidateDomain(*c.color_scale.domain);
+    Require(c.color_scale.stops.size() != 1, "Heatmap requires at least two color stops");
+    double previous = -1;
+    for (const auto& stop : c.color_scale.stops) {
+      Require(stop.position >= 0 && stop.position <= 1 && stop.position > previous, "Invalid heatmap color stops");
+      previous = stop.position;
+    }
+  }
   Require(!Access::Base(c.y) || (c.kind != Kind::Bar && !Stacked(c) && (c.kind != Kind::Area || c.baseline > 0)),
           "Logarithmic values cannot use a zero or negative baseline");
   if (c.radar) Require(std::isfinite(c.radar->angle), "Radar start angle must be finite");
@@ -614,6 +623,7 @@ static Model SeriesModel(const Config& c) {
   result.x = ScaleDomain(c.x, xmin, xmax);
   if (c.data->kind == DataKind::Category) result.x = {-0.5, std::max(0.5, static_cast<double>(c.data->categories->size()) - 0.5)};
   result.y = Percent(c) && !Access::Domain(c.y) ? ChartNumericDomain{0.0, 1.0} : ScaleDomain(c.y, ymin, ymax);
+  if (c.heatmap) result.y = {-0.5, std::max(0.5, static_cast<double>(c.data->rows.size()) - 0.5)};
   result.magnitude = std::isfinite(mmin) ? ChartNumericDomain{mmin, mmax} : ChartNumericDomain{0.0, 1.0};
   return result;
 }
@@ -656,6 +666,14 @@ std::optional<Mark> ProjectMark(const Config& c, const Model& model, Rect plot, 
                                            static_cast<double>(c.size_scale.max_area), t));
   }
   mark.bounds = MarkerBounds(mark.point, mark.area, mark.shape);
+  if (c.heatmap) {
+    const float w = plot.width / static_cast<float>(model.x.max - model.x.min);
+    const float h = plot.height / static_cast<float>(model.y.max - model.y.min);
+    mark.point.y = Coordinate(static_cast<double>(series), model.y, plot.y, plot.height, Access::Reversed(c.y));
+    mark.bounds = {x - w / 2, mark.point.y - h / 2, w, h};
+    mark.baseline = mark.point;
+    return mark.bounds.Intersects(plot) ? std::optional(mark) : std::nullopt;
+  }
   if (c.histogram) {
     const auto& bin = c.data->bins[p.index];
     const auto left = Coordinate(ScaleValue(c.x, bin.lower), model.x, plot.x, plot.width, Access::Reversed(c.x));

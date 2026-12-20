@@ -104,10 +104,11 @@ std::vector<TickLayout> Ticks(const ChartAxis& axis, ChartNumericDomain domain, 
   if (!Access::Visible(axis)) return result;
   const auto& explicit_labels = secondary ? p.secondary_tick_labels : x ? p.x_tick_labels : p.y_tick_labels;
   if (Access::Category(axis)) {
-    const auto count = p.categories.size();
+    const auto& categories = !x && p.config->heatmap ? p.rows : p.categories;
+    const auto count = categories.size();
     const auto budget = std::max<std::size_t>(2, std::min<std::size_t>(Access::Count(axis), static_cast<std::size_t>(std::max(2.0F, length / 32.0F))));
     const auto stride = std::max<std::size_t>(1, (count + budget - 1) / budget);
-    for (std::size_t i = 0; i < count; i += stride) result.push_back({static_cast<double>(i), p.categories[i]});
+    for (std::size_t i = 0; i < count; i += stride) result.push_back({static_cast<double>(i), categories[i]});
   } else if (!Access::Ticks(axis).empty()) {
     const auto& ticks = Access::Ticks(axis);
     for (std::size_t i = 0; i < ticks.size(); ++i) {
@@ -269,7 +270,7 @@ void PaintCartesianDataLabels(PaintContext& paint, const Presentation& p, const 
     Rect box{};
     TextAlign align = TextAlign::Center;
     if (mark.kind == Kind::Bar) {
-      if ((stacked_bar && !mark.exposed && c.data_labels->position == ChartLabelPosition::Auto) ||
+      if (c.heatmap || (stacked_bar && !mark.exposed && c.data_labels->position == ChartLabelPosition::Auto) ||
           c.data_labels->position == ChartLabelPosition::Center || c.data_labels->position == ChartLabelPosition::Inside) {
         if (mark.bounds.width < w + 2.0F || mark.bounds.height < h + 2.0F) continue;
         box = {mark.bounds.x + (mark.bounds.width - w) * 0.5F,
@@ -351,7 +352,8 @@ public:
         (previous.secondary && next.secondary && !Access::Equal(*previous.secondary, *next.secondary)) || spec_.presentation->style.axis != spec.presentation->style.axis ||
         spec_.presentation->categories != spec.presentation->categories ||
         spec_.presentation->shaping != spec.presentation->shaping ||
-        previous.data_labels != next.data_labels;
+        previous.data_labels != next.data_labels || previous.legend != next.legend ||
+        spec_.presentation->cells != spec.presentation->cells;
     animate_next_ = animate_next_ || (changed_model && next.animation.enabled && !spec.presentation->reduced_motion);
     spec_ = spec;
     if (!dirty_layout_) { RefreshPins(); RebuildSemantics(); }
@@ -654,7 +656,7 @@ private:
   }
 
   void MatchAnimation() {
-    if (C().radar || !animation_from_ || !animation_data_ || animation_from_->marks.size() != layout_.geometry.marks.size() ||
+    if (C().radar || C().heatmap || !animation_from_ || !animation_data_ || animation_from_->marks.size() != layout_.geometry.marks.size() ||
         animation_from_->contours.size() != layout_.geometry.contours.size()) {
       animation_from_.reset();
       return;
@@ -722,7 +724,7 @@ private:
   }
 
   std::optional<Mark> Project(std::size_t series, std::size_t sample) const {
-    if (C().radar) {
+    if (C().radar || C().heatmap) {
       for (const auto& mark : layout_.geometry.marks)
         if (mark.series == series && mark.sample == sample) return mark;
       return {};
@@ -827,6 +829,10 @@ private:
         context.position_text = "[" + Format(C().x, value.lower) + ", " + Format(C().x, value.upper) +
             (info.datum_index + 1 == C().data->bins.size() ? "]" : ")");
         context.value_text = Format(C().y, model_.series[0][info.datum_index].upper);
+      } else if constexpr (std::is_same_v<std::decay_t<decltype(value)>, ChartHeatmapValue>) {
+        const auto& index = *C().data->entries[info.series_index].index;
+        context.position_text = P().categories[static_cast<std::size_t>(index.samples[index.by_key.at(value.column_key)].x)];
+        context.value_text = Number(value.value);
       } else if constexpr (requires { value.x; }) {
         context.position_text = Format(C().x, value.x);
         context.value_text = Format(ValueAxis(C(), info.series_index), value.y);
@@ -956,6 +962,7 @@ std::shared_ptr<const Presentation> ResolvePresentation(
   auto out = std::make_shared<Presentation>();
   out->config = std::move(config);
   const auto& c = *out->config;
+  if (c.heatmap) ResolveHeatmap(*out, charts, theme);
   out->surface = theme.colors.surface;
   out->style = ChartStyle{
       .background = Brush(Color::Transparent()),
@@ -1062,6 +1069,7 @@ CartesianSurfaceLayout LayoutCartesianSurface(
     LayoutRadar(p, model, out, measurer);
     return out;
   }
+  if (c.heatmap && c.legend.visible) LayoutHeatmapLegend(out, bounds, c.legend.placement);
   const auto& horizontal_axis = horizontal ? c.y : c.x;
   const auto& vertical_axis = horizontal ? c.x : c.y;
   out.x_ticks = Ticks(horizontal_axis, horizontal ? model.y : model.x, bounds.width, p, !horizontal, measurer);
@@ -1110,6 +1118,10 @@ CartesianSurfaceLayout LayoutCartesianSurface(
   }
   float last_bottom = -std::numeric_limits<float>::infinity();
   for (auto& t : out.y_ticks) {
+    if (c.heatmap) {
+      t.position = out.plot.y + static_cast<float>(AxisFraction(c.y, t.value, model.y)) * out.plot.height;
+      continue;
+    }
     t.position = horizontal ? out.plot.y + static_cast<float>(AxisFraction(vertical_axis, t.value, model.x)) * out.plot.height :
         out.plot.y + (1.0F - static_cast<float>(AxisFraction(vertical_axis, t.value, model.y))) * out.plot.height;
   }
@@ -1138,6 +1150,7 @@ void PaintCartesianSurface(PaintContext& paint, const Presentation& p, const Mod
   const Rect bounds = layout.bounds;
   const Rect plot = layout.plot;
   if (bounds.IsEmpty()) return;
+  if (c.heatmap) PaintHeatmapLegend(paint, p, layout.ramp);
   ClipGuard clip(paint, bounds);
   paint.DrawRect(plot, *p.style.background);
   const bool horizontal = c.kind == Kind::Bar && c.orientation == ChartOrientation::Horizontal;
@@ -1209,11 +1222,12 @@ void PaintCartesianSurface(PaintContext& paint, const Presentation& p, const Mod
   {
     ClipGuard plot_clip(paint, plot);
     PaintOverlays(paint, p, model, plot, true);
-    PaintCartesianMarks(paint, p, layout.geometry, opacity);
+    if (!c.heatmap) PaintCartesianMarks(paint, p, layout.geometry, opacity);
     PaintOverlays(paint, p, model, plot, false);
     if (model.count == 0) paint.DrawText(plot, p.empty_label, *p.style.axis.text,
         {.shaping = p.shaping, .align = TextAlign::Center, .vertical_align = TextVerticalAlign::Center});
   }
+  if (c.heatmap) PaintHeatmap(paint, p, layout, opacity);
   if (model.count > 0) PaintCartesianDataLabels(paint, p, layout, opacity, measurer);
 }
 
@@ -1272,7 +1286,7 @@ void PaintLegendSwatch(PaintContext& paint, Size size, Kind kind, const MarkStyl
       .On<ChartEvents::SelectionRequested>([events](const ChartDatumInfo& info) { events.Emit<ChartEvents::SelectionRequested>(info); })
       .On<ChartEvents::HoverChanged>([events](const std::optional<ChartDatumInfo>& info) { events.Emit<ChartEvents::HoverChanged>(info); });
   Views legend_items;
-  if (config->legend.visible) {
+  if (config->legend.visible && !config->heatmap) {
     for (std::size_t i = 0; i < config->data->entries.size(); ++i) {
       const auto& entry = config->data->entries[i];
       View label = Row {
@@ -1299,7 +1313,7 @@ void PaintLegendSwatch(PaintContext& paint, Size size, Kind kind, const MarkStyl
   }
   View legend = Flow {legend_items}.With(Spacing(*presentation->style.legend.spacing));
   View content = surface;
-  if (config->legend.visible) {
+  if (config->legend.visible && !config->heatmap) {
     switch (config->legend.placement) {
       case ChartLegendPlacement::Top: content = Column {legend, surface}.With(Grow()); break;
       case ChartLegendPlacement::Bottom: content = Column {surface, legend}.With(Grow()); break;
