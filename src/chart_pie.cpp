@@ -339,7 +339,7 @@ private:
     ViewFactory factory = [context, style, custom = spec_.config->tooltip.content] {
       if (custom) return custom(context);
       return Text(context.position_text + ": " + context.value_text).Style(style.text_style)
-          .With(Padding(style.padding), Background(style.background), CornerRadius(style.corner_radii));
+          .With(style.surface, Padding(style.padding));
     };
     if (popup_ && spec_.popup.UpdateAnchor(*popup_, Anchor(*hit))) spec_.popup.Update(*popup_, factory);
     else popup_ = spec_.popup.ShowAtAnchor(spec_.target, Anchor(*hit), factory,

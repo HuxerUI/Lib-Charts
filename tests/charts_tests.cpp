@@ -587,7 +587,7 @@ void MeasuredLabelTests() {
   TestPlatform platform;
   const auto c = std::make_shared<const Config>(MakeConfig(BarChartSpec{
       .data = Categories(), .data_labels = {.visible = true, .formatter = [](double) { return std::string("amount"); }}}));
-  const auto p = ResolvePresentation(c, FlatLightThemeSpec(), {}, {}, "");
+  const auto p = ResolvePresentation(c, HuxerLightThemeSpec(), {}, {}, "");
   const auto model = BuildModel(*c);
   const auto layout = LayoutCartesianSurface(*p, model, {0, 0, 600, 320}, &platform);
   Check(layout.labels.size() == 6 && layout.labels[0].size.width == 46, "Labels use the supplied text measurer");
@@ -659,7 +659,7 @@ View LegendApp() {
       break;
     }
   }
-  return FlatTheme {
+  return HuxerTheme {
     ProvideEnvironment(theme, std::move(chart)
         .On<ChartEvents::SeriesVisibilityRequested>([](const ChartSeriesVisibilityRequest& request) {
           if (request.series_key == "s") ++visibility_requests;
@@ -796,7 +796,7 @@ View HighlightApp() {
           .Animation({.enabled = highlight_moved}).Style({.marker = marker}));
       break;
   }
-  return FlatTheme(highlight_dark ? FlatDarkThemeSpec() : FlatLightThemeSpec(), Column {
+  return HuxerTheme(highlight_dark ? HuxerDarkThemeSpec() : HuxerLightThemeSpec(), Column {
     chart,
     Button("Outside"),
   });
@@ -947,7 +947,7 @@ void HighlightInteractionTests() {
     Check(paint.rings.size() == 1 && paint.strokes.size() == 2,
           "Keyboard focus, hover and selection must resolve to one contrasted ring");
     const auto ring = paint.rings.front();
-    const auto surface = dark ? FlatDarkThemeSpec().colors.surface : FlatLightThemeSpec().colors.surface;
+    const auto surface = dark ? HuxerDarkThemeSpec().colors.surface : HuxerLightThemeSpec().colors.surface;
     Check(paint.strokes.front().path == ring.path && paint.strokes.front().brush == Brush(surface) &&
           paint.strokes.front().style.width > ring.style.width,
           "Keyboard underlay must follow the active theme and ring");
@@ -1070,7 +1070,7 @@ int tooltip_builds = 0;
       .With(Enabled(controlled_enabled), Frame{.width = 480, .height = 300}, Padding(12.0F));
 }
 
-View ControlledApp() { return FlatTheme {ControlledChart()}; }
+View ControlledApp() { return HuxerTheme {ControlledChart()}; }
 
 void Recompose() { *revision = revision->Get() + 1; }
 
@@ -1156,7 +1156,7 @@ View ScatterNavigationApp() {
     {"empty-up", 0.5, 0.501, 0}, {"up", 0.5, 0.502, 100},
     {"empty-down", 0.5, 0.499, 0}, {"down", 0.5, 0.498, 100},
   })});
-  return FlatTheme {
+  return HuxerTheme {
     ScatterChart(data)
         .XAxis(ChartAxis::Linear().Domain({0, 1}).Visible(false))
         .YAxis(ChartAxis::Linear().Domain({0, 1}).Visible(false))
@@ -1208,7 +1208,7 @@ const StringResource library_name("charts", "strings/library_name");
 
 View TestApp() {
   const BarChartSpec spec{.data = Categories(), .title = library_name, .legend = {.visible = false}};
-  return FlatTheme {
+  return HuxerTheme {
     Row {
       BarChart(spec).Title("First chart").Tooltip({.enabled = false})
           .On<ChartEvents::SelectionRequested>([](const ChartDatumInfo& info) { ++selected_first; last_selected = info; })
@@ -1272,7 +1272,7 @@ View PieApp() {
   PieChartStyle style;
   if (pie_rounded) style.rounded_caps = true;
   else style.inner_radius = 0.62F;
-  return FlatTheme {
+  return HuxerTheme {
     PieChart(PieChartData({{"upload", "Upload", 72.0}, {"download", "Download", 28.0}}))
         .Style(style)
         .SliceStyle("upload", {.fill = Brush(Color::Rgb(49, 100, 216))})
@@ -1326,7 +1326,7 @@ std::optional<State<int>> zero_pie_revision;
 bool zero_pie_rounded = true;
 
 View ZeroPieApp() {
-  return FlatTheme {
+  return HuxerTheme {
     Scope([] {
       const auto revision = UseState(0);
       zero_pie_revision = revision;
@@ -1371,7 +1371,7 @@ void ZeroPieTests() {
     *zero_pie_revision = 2;
     Check(ReadPiePaint(runtime.BuildFrame()).percentage == "0%",
           "Returning to all-zero data must clear the previous percentage");
-    const auto theme = FlatLightThemeSpec();
+    const auto theme = HuxerLightThemeSpec();
     const std::vector<Color> palette{theme.colors.primary, theme.colors.secondary, theme.colors.error,
                                    theme.colors.on_surface_variant, theme.colors.outline};
     for (int index = 0; index < count; ++index) {
@@ -1504,11 +1504,11 @@ View PieScenarioApp() {
   const auto revision = UseState(0);
   pie_scenario_revision = revision;
   Discard(revision.Get());
-  auto theme = FlatLightThemeSpec();
+  auto theme = HuxerLightThemeSpec();
   theme.motion.reduced_motion = pie_scenario_reduced_motion;
   auto chart = PieChart(pie_scenario_data).Style(pie_scenario_style).Title(pie_scenario_title);
   if (pie_scenario_slice) chart = std::move(chart).SliceStyle(pie_scenario_slice->first, pie_scenario_slice->second);
-  return FlatTheme(theme, ProvideEnvironment(pie_scenario_theme,
+  return HuxerTheme(theme, ProvideEnvironment(pie_scenario_theme,
       std::move(chart).With(Frame{.width = 160.0F, .height = 160.0F}, Enabled(pie_scenario_enabled))));
 }
 
@@ -1659,14 +1659,14 @@ bool show_slices = false;
 
 View ExtensionApp() {
   if (show_slices) {
-    return FlatTheme {
+    return HuxerTheme {
       PieChart(PieChartData({{"a", "A", 1}, {"b", "B", 1}}))
           .Tooltip({.enabled = true})
           .On<ChartEvents::SelectionRequested>([](const ChartDatumInfo& item) { extension_selection = item; })
           .With(Frame{.width = 400, .height = 300}),
     };
   }
-  return FlatTheme {
+  return HuxerTheme {
     ComboChart(Categories())
         .Series("first", BarSeriesOptions{})
         .Series("second", LineSeriesOptions{.axis = ChartAxisBinding::Secondary})
@@ -1685,7 +1685,7 @@ View ExtensionApp() {
 }
 
 View LegendLayoutApp() {
-  return FlatTheme {
+  return HuxerTheme {
     Column {
       ComboChart(Categories()).With(Frame{.width = 640, .height = 300}),
       PolarAreaChart(PieChartData({{"a", "A", 1}, {"b", "B", 2}})).With(Frame{.width = 640, .height = 300}),
@@ -1856,7 +1856,7 @@ void OffscreenPainterTests() {
       Drawing drawing;
       const Rect bounds{0, 0, size.width, size.height};
       PaintContext context(drawing, bounds);
-      painter.Paint(context, bounds, {.theme = size.width < 300 ? FlatDarkThemeSpec() : FlatLightThemeSpec(),
+      painter.Paint(context, bounds, {.theme = size.width < 300 ? HuxerDarkThemeSpec() : HuxerLightThemeSpec(),
                                      .text_measurer = measurer.get()});
       context.Finish();
       const auto summary = inspect(drawing);

@@ -938,8 +938,8 @@ private:
       else for (const auto& item : context.items) text += "\n" + item.series_label + ": " + item.value_text;
       return Text(text)
           .Style(style.text_style)
-          .With(Padding(style.padding), Background(style.background), CornerRadius(style.corner_radii),
-                style.shadow, Frame{.max_width = style.maximum_width, .min_height = style.minimum_height});
+          .With(style.surface, Padding(style.padding),
+                Frame{.max_width = style.maximum_width, .min_height = style.minimum_height});
     };
     const auto anchor = layout_.geometry.marks[*mark].bounds;
     // Move the existing anchored popup and replace content only when needed, instead of dismissing on every move.
@@ -1392,6 +1392,7 @@ void PaintLegendSwatch(PaintContext& paint, Size size, Kind kind, const MarkStyl
     }
     if (zoom) {
       surface = std::move(surface).On<ViewEvents::ScrollInput>([request, gesture_plot](const ScrollInputEvent& event) {
+        if (event.phase == ScrollPhase::Cancel) return false;
         const auto plot = *gesture_plot;
         return request({plot.x + plot.width / 2, plot.y + plot.height / 2}, {},
                        std::exp(std::clamp(-event.delta_y * 0.004F, -3.0F, 3.0F)));
