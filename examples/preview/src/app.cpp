@@ -230,7 +230,7 @@ View GalleryIcon(Page page, Color color) {
     std::move(chart),
     std::move(footnote),
   }.With(Padding(compact ? 16.0F : 24.0F), Spacing(18.0F), CrossAlign(CrossAxisAlignment::Stretch),
-         Background(theme.colors.surface), Border{.color = theme.colors.surface_container_highest}, CornerRadius(16.0F));
+         Background(theme.colors.surface), Border(theme.colors.surface_container_highest), CornerRadius(16.0F));
 }
 
 View ChartPair(bool expanded, State<std::size_t> tab, const char* first, const char* second, View a, View b) {

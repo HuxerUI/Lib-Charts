@@ -8,14 +8,15 @@ license     = "MIT"
 repo        = "https://github.com/HuxerUI/Lib-Charts"
 
 [package.metadata.huxerui]
-library   = "HuxerUI::Charts"
-resources = "resources"
-name      = "charts"
-id        = "org.huxerui.charts"
-namespace = "huxerui"
+library            = "HuxerUI::Charts"
+resources          = "resources"
+resource_namespace = "charts"
+name               = "charts"
+id                 = "org.huxerui.charts"
+namespace          = "huxerui"
 
 [dependencies]
-huxerui.huxerui = "0.9.0"
+huxerui.huxerui = "0.9.5"
 
 [targets.huxerui_charts]
 kind = "lib"
