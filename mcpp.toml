@@ -16,7 +16,7 @@ id                 = "org.huxerui.charts"
 namespace          = "huxerui"
 
 [dependencies]
-huxerui.huxerui = "0.9.5"
+huxerui.huxerui = "0.9.6"
 
 [targets.huxerui_charts]
 kind = "lib"
